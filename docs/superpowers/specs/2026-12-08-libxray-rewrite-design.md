@@ -16,7 +16,7 @@
    - 进程内 Xray 启停（`runXray` / `stopXray` / `getXrayState` / `xrayVersion`）。
 3. 完整保留：账号与订阅体系、远程路由策略（`XrayPolicy`）、实时流量统计（`/debug/vars`）、系统代理 + 三端 TUN（macOS / Windows / Linux）。
 4. 删除并重写系统托盘（`src-tauri/src/tray.rs`），去掉历史冗余逻辑。
-5. 精简清理：移除 `tauri-plugin-autostart` 及开机启动逻辑、移除 `persist.rs` 历史版本迁移兼容代码。
+5. 精简清理：移除 `tauri-plugin-autostart` 及开机启动逻辑、移除 `subs.json` 订阅缓存落盘与 `persist.rs` 历史版本迁移兼容代码（改为启动自动拉取订阅、纯内存持有）。
 
 ### 非目标（阶段 1 不做）
 - 不改写移动端（iOS / Android）客户端。
@@ -82,9 +82,11 @@ AureStream/
 
 在调用 `run_xray` 前设置 `XRAY_LOCATION_ASSET`（或在 Xray JSON `env` 字段中传入 `xray.location.asset`），确保 geoip/geosite 路径正确。
 
-### 4.2 节点模型与订阅解析
-- 订阅同步拉回原文后，直接调用 `libXray.convert_share_links(body)`。
-- 从返回的 `outbounds` JSON 数组中提取极简节点元数据：
+### 4.2 节点模型与订阅解析（启动拉取、纯内存持有）
+- **移除 `subs.json` 落盘与启动对账**：取消本地订阅缓存文件、`SUBS_SCHEMA_VERSION`、`bodies -> nodes` 重建与 `reconcile_persisted_state`。
+- **拉取时机**：App 启动检测到有效登录态时自动异步触发 `subs_sync`（同步拉取订阅与远程 `XrayPolicy`）；登录成功或用户手动点刷新时复用同一路径。
+- **磁盘持久化最小化**：仅保留 `auth-session.json`（登录态）与极简 `prefs.json`（上次选中的 `node_key`、捕获模式、路由模式）；拉回新订阅后按 `node_key` 匹配选中节点，若不存在则自动回落到首个节点。
+- **解析流程**：拉回订阅原文后，直接调用 `libXray.convert_share_links(body)`，从返回的 `outbounds` JSON 数组中提取极简节点元数据放内存：
   - `key`：稳定节点标识（协议 + 地址 + 端口 + tag 哈希）
   - `name`：来自 `outbound.tag`
   - `protocol`：`outbound.protocol`（vless / vmess / trojan / shadowsocks / hysteria 等）
@@ -159,7 +161,7 @@ AureStream/
 
 1. 删除 `crates/aurestream-config/` 及其 workspace 成员注册。
 2. 移除 `tauri-plugin-autostart` 及 `settings.rs`、`lib.rs`、前端设置页中的开机启动与静默启动逻辑。
-3. 精简 `src-tauri/src/persist.rs`：删除旧版 schema 迁移与兼容代码（同时更新/清理 `docs/persist-compat.md` 引用），只保留当前版本的原子读写。
+3. 精简 `src-tauri/src/persist.rs` 与 `state.rs`：删除 `subs.json` 落盘、旧版 schema 迁移、`bodies -> nodes` 重建、`reconcile_persisted_state` 与 `docs/persist-compat.md` 引用，仅保留 `auth-session.json` 与极简 `prefs.json` 原子读写。
 4. 清理失效的 sidecar 集成测试（`smoke_sidecar.rs` / `xhttp_sidecar.rs` / `dns_srv_sidecar.rs`），替换为基于 `libXray` FFI 的单元测试与集成测试。
 
 ---
