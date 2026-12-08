@@ -138,13 +138,12 @@ pub fn write_xray_config(
 
 fn select_base_template(remote_template: Option<&Value>, opts: &BuildOptions) -> Value {
     if let Some(raw) = remote_template {
-        let mode_key = if opts.smart_routing { "smart" } else { "global" };
-        if let Some(mode_obj) = raw
-            .get("modes")
-            .and_then(|m| m.get(mode_key))
-            .filter(|v| v.is_object())
-        {
-            return mode_obj.clone();
+        if let Some(modes) = raw.get("modes") {
+            let mode_key = if opts.smart_routing { "smart" } else { "global" };
+            if let Some(mode_obj) = modes.get(mode_key).filter(|v| v.is_object()) {
+                return mode_obj.clone();
+            }
+            return default_template(opts);
         }
         if raw.is_object() {
             return raw.clone();
@@ -492,6 +491,26 @@ mod tests {
         assert_eq!(
             tun["settings"]["autoSystemRoutingTable"],
             json!(["0.0.0.0/0"])
+        );
+    }
+
+    #[test]
+    fn modes_wrapper_missing_requested_mode_falls_back_to_default() {
+        let tpl = json!({
+            "modes": {
+                "smart": {
+                    "dns": { "servers": ["1.1.1.1"] }
+                }
+            }
+        });
+        let mut opts = BuildOptions::system_proxy(10808, 18990);
+        opts.smart_routing = false; // requests "global", which is absent
+        let cfg = build_xray_config(&sample_node(), opts, Some(&tpl)).unwrap();
+        assert!(cfg.get("modes").is_none(), "must not leak outer modes wrapper");
+        assert!(cfg.get("dns").is_none(), "must not use smart mode template");
+        assert_eq!(
+            cfg["routing"]["rules"][0]["domain"],
+            json!(["domain:chilix.ccwu.cc"])
         );
     }
 }

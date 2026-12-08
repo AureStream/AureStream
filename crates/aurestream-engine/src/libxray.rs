@@ -222,7 +222,9 @@ impl LibXray {
     /// reliably resolves `geoip.dat` / `geosite.dat`.
     pub fn run_xray(&self, xray_json: &str, asset_dir: Option<&Path>) -> Result<(), EngineError> {
         let effective_json = if let Some(dir) = asset_dir {
-            std::env::set_var("XRAY_LOCATION_ASSET", dir);
+            if std::env::var_os("XRAY_LOCATION_ASSET").as_deref() != Some(dir.as_os_str()) {
+                std::env::set_var("XRAY_LOCATION_ASSET", dir);
+            }
             inject_asset_dir_env(xray_json, dir)?
         } else {
             xray_json.to_string()
