@@ -161,6 +161,20 @@ fn default_template(opts: &BuildOptions) -> Value {
     if opts.smart_routing {
         rules.push(json!({
             "type": "field",
+            "domain": [
+                "geosite:google",
+                "geosite:youtube",
+                "domain:googleapis.com",
+                "domain:gstatic.com",
+                "domain:googlevideo.com",
+                "domain:youtube.com",
+                "domain:github.com",
+                "domain:githubusercontent.com"
+            ],
+            "outboundTag": "proxy"
+        }));
+        rules.push(json!({
+            "type": "field",
             "domain": ["geosite:cn"],
             "outboundTag": "direct"
         }));
@@ -176,12 +190,67 @@ fn default_template(opts: &BuildOptions) -> Value {
         "outboundTag": "proxy"
     }));
 
+    let domain_strategy = if opts.smart_routing {
+        "IPIfNonMatch"
+    } else {
+        "AsIs"
+    };
+
     json!({
         "log": { "loglevel": "warning" },
         "routing": {
-            "domainStrategy": "IPIfNonMatch",
+            "domainStrategy": domain_strategy,
             "rules": rules
         }
+    })
+}
+
+fn default_dns_config(opts: &BuildOptions) -> Value {
+    let query_strategy = if opts.enable_ipv6 { "UseIP" } else { "UseIPv4" };
+    let hosts = json!({
+        "cloudflare-dns.com": "1.1.1.1",
+        "dns.google": "8.8.8.8",
+        "dns.alidns.com": "223.5.5.5"
+    });
+    if !opts.smart_routing {
+        return json!({
+            "tag": "dns-proxy",
+            "queryStrategy": query_strategy,
+            "enableParallelQuery": true,
+            "serveStale": true,
+            "serveExpiredTTL": 3600,
+            "hosts": hosts,
+            "servers": [
+                { "address": "https://cloudflare-dns.com/dns-query", "tag": "dns-proxy", "timeoutMs": 3000 },
+                { "address": "https://dns.google/dns-query", "tag": "dns-proxy", "timeoutMs": 3000 }
+            ]
+        });
+    }
+    json!({
+        "tag": "dns-proxy",
+        "queryStrategy": query_strategy,
+        "enableParallelQuery": false,
+        "serveStale": true,
+        "serveExpiredTTL": 3600,
+        "hosts": hosts,
+        "servers": [
+            {
+                "address": "119.29.29.29",
+                "tag": "dns-direct",
+                "domains": ["geosite:cn", "domain:chilix.ccwu.cc", "domain:alidns.com"],
+                "expectIPs": ["geoip:cn"],
+                "timeoutMs": 2000
+            },
+            {
+                "address": "223.5.5.5",
+                "tag": "dns-direct",
+                "domains": ["geosite:cn", "domain:chilix.ccwu.cc", "domain:alidns.com"],
+                "expectIPs": ["geoip:cn"],
+                "timeoutMs": 2000
+            },
+            { "address": "https://cloudflare-dns.com/dns-query", "tag": "dns-proxy", "timeoutMs": 3000 },
+            { "address": "https://dns.google/dns-query", "tag": "dns-proxy", "timeoutMs": 3000 }
+        ]
     })
 }
 
@@ -363,6 +432,13 @@ fn apply_inbounds(root: &mut Map<String, Value>, opts: &BuildOptions) {
 }
 
 fn apply_control_plane_rule(root: &mut Map<String, Value>, opts: &BuildOptions) {
+    if (opts.enable_tun || opts.smart_routing)
+        && !root.get("dns").is_some_and(Value::is_object)
+    {
+        root.insert("dns".into(), default_dns_config(opts));
+    }
+    let has_dns = root.get("dns").is_some_and(Value::is_object);
+
     let routing = root
         .entry("routing")
         .or_insert_with(|| json!({ "domainStrategy": "IPIfNonMatch", "rules": [] }));
@@ -397,6 +473,35 @@ fn apply_control_plane_rule(root: &mut Map<String, Value>, opts: &BuildOptions) 
                 "outboundTag": "dns-out"
             }),
         );
+    }
+
+    if has_dns {
+        if !list
+            .iter()
+            .any(|r| r.get("inboundTag") == Some(&json!(["dns-proxy"])))
+        {
+            list.insert(
+                0,
+                json!({
+                    "type": "field",
+                    "inboundTag": ["dns-proxy"],
+                    "outboundTag": "proxy"
+                }),
+            );
+        }
+        if !list
+            .iter()
+            .any(|r| r.get("inboundTag") == Some(&json!(["dns-intranet", "dns-direct"])))
+        {
+            list.insert(
+                0,
+                json!({
+                    "type": "field",
+                    "inboundTag": ["dns-intranet", "dns-direct"],
+                    "outboundTag": "direct"
+                }),
+            );
+        }
     }
 
     let already_first = list.first().is_some_and(|r| {
@@ -467,14 +572,16 @@ mod tests {
             1
         );
         assert_eq!(outbounds[0]["protocol"], "vless");
+        assert!(cfg["dns"].is_object());
         assert_eq!(
             cfg["routing"]["rules"][0]["domain"],
             json!(["domain:chilix.ccwu.cc"])
         );
-        assert_eq!(
-            cfg["routing"]["rules"][1]["domain"],
-            json!(["domain:example.org"])
-        );
+        assert!(cfg["routing"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["domain"] == json!(["domain:example.org"])));
     }
 
     #[test]
