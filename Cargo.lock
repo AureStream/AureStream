@@ -286,6 +286,7 @@ dependencies = [
  "aurestream-config",
  "chrono",
  "log",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

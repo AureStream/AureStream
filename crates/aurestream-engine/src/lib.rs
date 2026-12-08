@@ -5,7 +5,7 @@ mod xray;
 
 pub use state::{EngineState, StateMachine};
 pub use xray::{
-    resolve_asset_dir, resolve_sidecar_path, BuildOptions, SharedXrayEngine, XrayEngine,
+    resolve_asset_dir, resolve_sidecar_path, BuildOptions, SharedXrayEngine, XrayEngine, XrayPolicy,
 };
 
 use std::fmt;
@@ -148,6 +148,18 @@ pub trait Engine: Send + Sync {
         node: &ProxyNode,
         opts: BuildOptions,
     ) -> Result<(), EngineError>;
+
+    /// Build with an optional validated policy. Other kernels retain their existing
+    /// options implementation unless they explicitly support this policy.
+    fn build_config_with_policy(
+        &self,
+        path: &Path,
+        node: &ProxyNode,
+        opts: BuildOptions,
+        _policy: Option<&XrayPolicy>,
+    ) -> Result<(), EngineError> {
+        self.build_config_with_options(path, node, opts)
+    }
 
     async fn start(&self, config: &Path) -> Result<(), EngineError>;
 

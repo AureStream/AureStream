@@ -11,7 +11,7 @@
 | 层 | 做法 |
 |---|---|
 | 内核分流 | 内网 → 国内（`skipFallback`）→ DoH；`enableParallelQuery: false`；不开 FakeDNS |
-| TUN 53 | `tun-in` port 53 → `dns-out` → 内置 DNS |
+| TUN 53 | `tun-in` port 53 → `dns-out`；A/AAAA 交给内置 DNS，SRV/TXT/HTTPS 等原始查询经节点转发 |
 | 系统代理 | **不改** 系统 DNS |
 | Linux TUN | `utun233`：`1.1.1.1` + `domain ~.`；物理网卡只留私网 DNS；失败才在物理网卡上设 `~.` |
 | Windows TUN | `settings.dns` 写 TUN 网卡；物理网卡 `NameServer` **只留** `1.1.1.1` + `ipconfig /flushdns` |
@@ -54,12 +54,16 @@ DNS 服务器顺序（智能分流）：
 
 ```text
 OS 把公网 DNS 问进隧道（见下）
-  → tun-in（utun233）port 53 → dns-out → 内置 DNS 模块
+  → tun-in（utun233）port 53 → dns-out
+      → A/AAAA：内置 DNS 模块
+      → SRV/TXT/HTTPS 等：原样经当前节点发往原 DNS 服务器
   → 其它流量按 autoSystemRoutingTable 进 TUN（默认排除 LAN）
   → sniff http/tls/quic 还原域名后路由
 ```
 
 启动顺序（三端相同）：生成配置 → 把 outbound 绑到物理网卡并排除节点 IP → **按捕获到的私网 DNS 改写 `dns-intranet`** → Helper 启动 core → **等 API 就绪再动系统 DNS** → 刷缓存。停止时先恢复 DNS 再杀内核。
+
+`dns-out` 对 A/AAAA 执行 `hijack`；对其它记录执行 `direct`，并以 `sockopt.dialerProxy` 指向当前节点。这里的 `direct` 表示不经 Xray 内置 DNS 解析，仍通过该节点转发原始 DNS 包。DNS 出站和节点都绑定物理网卡，避免 TUN 回环。Cloudflare Tunnel 的边缘发现需要 SRV 查询；返回空的成功应答会导致远程中继反复退出。
 
 没有 RFC1918/ULA 解析器时（家里只有 `8.8.8.8` + `114`），会去掉 `localhost` 内网条目，避免系统 DNS 已被劫持后 `localhost` 打回隧道形成环。
 
