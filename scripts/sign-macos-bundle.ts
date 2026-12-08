@@ -59,6 +59,10 @@ const macosDir = join(appPath, "Contents/MacOS");
 const mainBin = join(macosDir, "aurestream");
 const coreBin = join(macosDir, "aurestream-core");
 const resourcesGeo = join(appPath, "Contents/Resources/resources");
+const libXrayCandidates = [
+  join(resourcesGeo, "libXray.dylib"),
+  join(appPath, "Contents/Resources/libXray.dylib"),
+];
 
 function run(cmd: string, args: string[], fatal = true): boolean {
   console.log(
@@ -147,6 +151,12 @@ if (existsSync(helperPath)) {
 
 if (existsSync(coreBin)) {
   codesign(coreBin, APP_ID);
+}
+
+for (const libXrayPath of libXrayCandidates) {
+  if (existsSync(libXrayPath)) {
+    codesign(libXrayPath, APP_ID);
+  }
 }
 
 if (!existsSync(mainBin)) {

@@ -36,8 +36,10 @@ src-tauri/gen/
 .gemini/
 .claude/
 
-# External binaries / geo DBs (downloaded at build time)
+# External binaries / geo DBs / libXray cache (built or downloaded at build time)
+.cache/
 src-tauri/binaries/
+src-tauri/resources/libXray.*
 src-tauri/resources/geoip.dat
 src-tauri/resources/geosite.dat
 src-tauri/resources/wintun.dll
