@@ -1,8 +1,10 @@
 //! Xray-core sidecar process management.
 
 mod config;
+mod policy;
 
-pub use config::{write_xray_config_with_options, BuildOptions};
+pub use config::{write_xray_config_with_policy, BuildOptions};
+pub use policy::XrayPolicy;
 
 use std::fs;
 use std::io::Write;
@@ -218,7 +220,17 @@ impl Engine for XrayEngine {
         node: &ProxyNode,
         opts: BuildOptions,
     ) -> Result<(), EngineError> {
-        write_xray_config_with_options(path, node, opts)?;
+        self.build_config_with_policy(path, node, opts, None)
+    }
+
+    fn build_config_with_policy(
+        &self,
+        path: &Path,
+        node: &ProxyNode,
+        opts: BuildOptions,
+        policy: Option<&XrayPolicy>,
+    ) -> Result<(), EngineError> {
+        write_xray_config_with_policy(path, node, opts, policy)?;
         let mut guard = self.lock();
         guard.socks_port = Some(opts.socks_port);
         guard.api_port = Some(opts.api_port);

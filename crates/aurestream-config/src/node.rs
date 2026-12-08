@@ -31,6 +31,10 @@ pub struct ProxyNode {
     pub host: Option<String>,
     /// gRPC service name.
     pub grpc_service_name: Option<String>,
+    /// XHTTP upload mode (auto, packet-up, stream-up, stream-one).
+    pub xhttp_mode: Option<String>,
+    /// Xray XHTTP extra settings, kept as a JSON object.
+    pub xhttp_extra: Option<serde_json::Value>,
     /// none | tls | reality
     pub security: String,
     pub sni: Option<String>,
@@ -61,6 +65,8 @@ impl ProxyNode {
             path: None,
             host: None,
             grpc_service_name: None,
+            xhttp_mode: None,
+            xhttp_extra: None,
             security: "none".into(),
             sni: None,
             fingerprint: None,

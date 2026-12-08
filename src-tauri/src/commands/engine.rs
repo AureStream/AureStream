@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aurestream_api_client::{ApiClient, ApiError, UsageResponse};
 use aurestream_config::{decode_subscription_body, ProxyNode};
 use aurestream_engine::{
-    BuildOptions, EngineState, KernelId, SharedEngine, TrafficStats, XrayEngine,
+    BuildOptions, EngineState, KernelId, SharedEngine, TrafficStats, XrayEngine, XrayPolicy,
 };
 use aurestream_platform_proxy::{clear_system_proxy, set_system_proxy};
 use aurestream_platform_tun::{self as platform_tun, TunServiceState};
@@ -731,7 +731,7 @@ fn pick_node(nodes: &[ProxyNode], query: NodeQuery<'_>) -> Result<ProxyNode, Str
 /// it in the current identity format.
 ///
 /// Called at process start and after every successful `subs_sync`. A file
-/// written by 1.0.0 (tag only) or 1.0.1 (plaintext key) becomes `n2:` +
+/// written by 1.0.0 (tag only), 1.0.1 (plaintext), or 1.0.2 (`n2:`) becomes `n3:` +
 /// endpoint on disk, so the next launch and the UI both see identifiers this
 /// build emitted. Missing nodes / no subscription leave the file untouched.
 pub fn reconcile_persisted_state(subs: &SubsState, engine: &EngineAppState) {
@@ -1204,6 +1204,47 @@ fn tun_runtime_is_missing() -> bool {
     false
 }
 
+/// Reject a newly published policy unless the bundled core accepts each
+/// generated capture/routing combination. Validation uses a separate config
+/// file and never touches the currently running process or its config path.
+pub(crate) async fn validate_remote_policy(app: &AppHandle, policy: &XrayPolicy) -> Result<(), String> {
+    let engine = app.state::<EngineAppState>();
+    let launch = engine.engine.launch_spec().map_err(|e| e.to_string())?;
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let mut sample = ProxyNode::new("policy-check", "vless", "127.0.0.1", 443);
+    sample.uuid = Some("00000000-0000-0000-0000-000000000001".into());
+    sample.encryption = Some("none".into());
+
+    for (label, capture, smart) in [
+        ("smart-system", CaptureMode::SystemProxy, true),
+        ("global-system", CaptureMode::SystemProxy, false),
+        ("smart-tun", CaptureMode::Tun, true),
+        ("global-tun", CaptureMode::Tun, false),
+    ] {
+        let path = dir.join(format!("xray-policy-check-{label}.json"));
+        let opts = build_options_for(capture, &engine, smart);
+        let result = async {
+            engine.engine.build_config_with_policy(&path, &sample, opts, Some(policy))
+                .map_err(|e| e.to_string())?;
+            let mut command = tokio::process::Command::new(&launch.executable);
+            command.args(["run", "-test", "-c"]).arg(&path).kill_on_drop(true);
+            if let Some(assets) = &launch.asset_dir {
+                command.env("XRAY_LOCATION_ASSET", assets);
+            }
+            let output = tokio::time::timeout(Duration::from_secs(10), command.output())
+                .await.map_err(|_| "xray_policy_validation_timeout".to_string())?
+                .map_err(|e| format!("xray policy validation spawn: {e}"))?;
+            if !output.status.success() {
+                return Err(format!("xray_policy_rejected_{label}"));
+            }
+            Ok::<(), String>(())
+        }.await;
+        let _ = fs::remove_file(&path);
+        result?;
+    }
+    Ok(())
+}
+
 fn build_options_for(
     mode: CaptureMode,
     engine_state: &EngineAppState,
@@ -1223,11 +1264,12 @@ async fn start_steps(
     node: &ProxyNode,
     mode: CaptureMode,
     smart_routing: bool,
+    policy: Option<&XrayPolicy>,
 ) -> Result<(), String> {
     let opts = build_options_for(mode, engine_state, smart_routing);
     engine_state
         .engine
-        .build_config_with_options(&engine_state.config_path, node, opts)
+        .build_config_with_policy(&engine_state.config_path, node, opts, policy)
         .map_err(|e| e.to_string())?;
 
     match mode {
@@ -1326,7 +1368,13 @@ async fn start_with_node(
     }
     emit_from(app, engine_state, EngineState::Starting);
 
-    match start_steps(engine_state, node, mode, smart_routing).await {
+    let policy = app
+        .try_state::<crate::commands::policy::PolicyState>()
+        .and_then(|store| {
+            let owner = app.try_state::<AuthState>()?.user_id();
+            store.for_owner(owner.as_deref())
+        });
+    match start_steps(engine_state, node, mode, smart_routing, policy.as_ref()).await {
         Ok(()) => {
             engine_state.begin_traffic_session(subscription_id.to_string(), node.tag.clone());
             emit_from(app, engine_state, EngineState::Running);

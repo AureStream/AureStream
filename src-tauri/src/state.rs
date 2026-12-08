@@ -147,6 +147,13 @@ impl AuthState {
         Ok(())
     }
 
+    pub fn user_id(&self) -> Option<String> {
+        self.inner.lock().ok().and_then(|guard| {
+            guard.as_ref().map(|session| session.user.id.clone())
+                .filter(|id| !id.is_empty())
+        })
+    }
+
     pub fn access_token(&self) -> Option<String> {
         self.inner
             .lock()

@@ -75,11 +75,13 @@ pub fn patch_tun_config_outbounds_interface(
         }
     }
 
-    // Bind every dialing outbound to the physical NIC. dns/blackhole need no interface.
+    // Bind every dialing outbound to the physical NIC. The DNS outbound's
+    // `direct` action dials non-address queries (such as SRV) itself, so it must
+    // bypass TUN too; otherwise those packets loop back into DNS capture.
     if let Some(outbounds) = v.get_mut("outbounds").and_then(|x| x.as_array_mut()) {
         for ob in outbounds.iter_mut() {
             let proto = ob.get("protocol").and_then(|p| p.as_str()).unwrap_or("");
-            if matches!(proto, "dns" | "blackhole" | "dokodemo-door") {
+            if matches!(proto, "blackhole" | "dokodemo-door") {
                 continue;
             }
             let obj = match ob.as_object_mut() {
@@ -351,6 +353,7 @@ mod tests {
                     "settings": { "vnext": [{ "address": "1.2.3.4", "port": 443 }] }
                 },
                 { "tag": "direct", "protocol": "freedom", "settings": {} },
+                { "tag": "dns-out", "protocol": "dns", "settings": {"rules": [{"action": "direct"}]} },
                 { "tag": "block", "protocol": "blackhole" }
             ],
             "routing": {
@@ -381,7 +384,12 @@ mod tests {
             parsed["outbounds"][1]["streamSettings"]["sockopt"]["interface"],
             "en0"
         );
-        assert!(parsed["outbounds"][2].get("streamSettings").is_none());
+        assert_eq!(
+            parsed["outbounds"][2]["streamSettings"]["sockopt"]["interface"],
+            "en0",
+            "DNS direct action must bypass the TUN interface"
+        );
+        assert!(parsed["outbounds"][3].get("streamSettings").is_none());
 
         let tun_routes = parsed["inbounds"][0]["settings"]["autoSystemRoutingTable"]
             .as_array()

@@ -17,11 +17,11 @@ use commands::{
     reconcile_stale_runtime, spawn_engine_health_monitor, spawn_traffic_reporter,
     spawn_traffic_sampler, subs_list, subs_sync, EngineAppState,
 };
+use commands::policy::{refresh_soon as refresh_policy_soon, spawn_refresher, PolicyState};
 use settings::{settings_get, settings_set, SettingsState};
 use state::{AuthState, SubsState};
 use tauri::{Manager, RunEvent, WindowEvent};
 use tray::TrayState;
-use window_util::hide_main_window;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -55,6 +55,7 @@ pub fn run() {
             let subs_state = SubsState::load(&handle)?;
             let engine_state = EngineAppState::load(&handle)?;
             let settings_state = SettingsState::load(&handle)?;
+            let policy_state = PolicyState::load(&handle)?;
 
             #[cfg(desktop)]
             {
@@ -70,6 +71,8 @@ pub fn run() {
             handle.manage(subs_state);
             handle.manage(engine_state);
             handle.manage(settings_state);
+            handle.manage(policy_state);
+            spawn_refresher(&handle);
             spawn_engine_health_monitor(&handle);
             spawn_traffic_sampler(&handle);
             spawn_traffic_reporter(&handle);
@@ -109,11 +112,18 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // Official tray pattern: prevent destroy, hide to tray.
-                // <https://v2.tauri.app/zh-cn/learn/system-tray/>
-                api.prevent_close();
-                hide_main_window(window.app_handle());
+            match event {
+                WindowEvent::Focused(true) => refresh_policy_soon(window.app_handle()),
+                WindowEvent::CloseRequested { api, .. } => {
+                    // Keep the window alive so the tray can reopen it. Hide the
+                    // window from this event directly on Linux/Wayland too.
+                    log::info!("main window close requested; hiding to tray");
+                    api.prevent_close();
+                    if let Err(error) = window.hide() {
+                        log::error!("hide main window on close failed: {error}");
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

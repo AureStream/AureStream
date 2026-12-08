@@ -1,4 +1,6 @@
-import { ChevronLeft } from "lucide-react"
+import { ChevronLeft, Minus } from "lucide-react"
+import { isTauri } from "@tauri-apps/api/core"
+import { getCurrentWindow } from "@tauri-apps/api/window"
 import { type CSSProperties, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
 
@@ -54,6 +56,21 @@ export default function MobileTopBar({ onBack, title, left, right }: MobileTopBa
         className="relative z-30 flex flex-1 items-center justify-end gap-1"
         style={noDragStyle}
       >
+        {isTauri() ? (
+          <button
+            type="button"
+            className={topBarIconBtnClass}
+            onClick={() => {
+              void getCurrentWindow().hide().catch((error) => {
+                console.error("收起到托盘失败", error)
+              })
+            }}
+            aria-label="收起到系统托盘"
+            title="收起到系统托盘"
+          >
+            <Minus className="size-5" />
+          </button>
+        ) : null}
         {right}
       </div>
     </div>

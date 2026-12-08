@@ -125,8 +125,10 @@ fn xray_build_config_with_tun_inbound() {
         .expect("dns-out rules");
     assert_eq!(dns_out_rules[0]["qType"], "1,28");
     assert_eq!(dns_out_rules[0]["action"], "hijack");
-    assert_eq!(dns_out_rules[1]["action"], "return");
-    assert_eq!(dns_out_rules[1]["rCode"], 0);
+    assert_eq!(dns_out_rules[1]["action"], "direct");
+    assert!(dns_out_rules[1].get("qType").is_none(), "non-A/AAAA DNS records such as SRV must pass through");
+    assert!(dns_out_rules[1].get("rCode").is_none(), "SRV must not get a fabricated empty answer");
+    assert_eq!(dns_out["streamSettings"]["sockopt"]["dialerProxy"], "node1", "raw SRV queries must leave via the proxy node");
     assert!(cfg.get("dns").is_some(), "dns module required for TUN");
     assert_eq!(
         cfg["routing"]["domainStrategy"], "IPIfNonMatch",
@@ -454,6 +456,94 @@ fn xray_ws_disables_fragment_in_tun_and_system_proxy() {
             proxy["streamSettings"]["sockopt"]["dialerProxy"].is_null(),
             "{label} over WS must not chain fragment-out"
         );
+    }
+}
+
+#[test]
+fn xray_xhttp_emits_mode_extra_and_disables_fragment() {
+    use aurestream_config::decode_subscription_body;
+    use aurestream_engine::BuildOptions;
+
+    let uri = "vless://095909af-8903-4305-8a7d-07fd0fb8c0e3@edge.example:443?security=tls&sni=front.example&type=xhttp&host=front.example&path=%2Fconnect&mode=packet-up&extra=%7B%22scMaxEachPostBytes%22%3A1000000%7D#xh";
+    let mut node = decode_subscription_body(uri).unwrap().remove(0);
+    node.fragment = Some(FragmentSpec {
+        packets: "tlshello".into(), length: "40-60".into(), interval: "30-50".into(),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    for (label, opts) in [
+        ("system", BuildOptions::system_proxy(17890, 19291)),
+        ("tun", BuildOptions::tun(17890, 19291)),
+    ] {
+        let path = dir.path().join(format!("{label}.json"));
+        XrayEngine::new().build_config_with_options(&path, &node, opts).unwrap();
+        let cfg: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let proxy = &cfg["outbounds"][0];
+        let stream = &proxy["streamSettings"];
+        assert_eq!(stream["network"], "xhttp");
+        assert_eq!(stream["xhttpSettings"]["path"], "/connect");
+        assert_eq!(stream["xhttpSettings"]["host"], "front.example");
+        assert_eq!(stream["xhttpSettings"]["mode"], "packet-up");
+        assert_eq!(stream["xhttpSettings"]["extra"]["scMaxEachPostBytes"], 1000000);
+        assert!(!cfg["outbounds"].as_array().unwrap().iter().any(|o| o["tag"] == "fragment-out"));
+    }
+}
+
+#[test]
+fn remote_policy_keeps_protected_routes_and_uses_selected_proxy_tag() {
+    use aurestream_engine::{BuildOptions, XrayPolicy};
+    let policy = XrayPolicy::from_value(serde_json::json!({
+        "schemaVersion": 1,
+        "modes": {
+            "smart": {
+                "dns": {
+                    "servers": [
+                        { "address": "119.29.29.29", "tag": "dns-direct", "domains": ["geosite:cn"], "expectedIPs": ["geoip:cn"] },
+                        { "address": "https://dns.example/dns-query", "tag": "dns-proxy" }
+                    ]
+                },
+                "rules": [{"type":"field", "domain":["domain:example.net"], "outboundTag":"proxy"}]
+            },
+            "global": {"rules": [{"type":"field", "domain":["domain:example.net"], "outboundTag":"block"}]}
+        }
+    })).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (label, opts, expected) in [
+        ("smart", BuildOptions::tun(17890, 19291), "node1"),
+        ("global", { let mut o = BuildOptions::system_proxy(17890, 19291); o.smart_routing = false; o }, "block"),
+    ] {
+        let path = dir.path().join(format!("{label}.json"));
+        XrayEngine::new().build_config_with_policy(&path, &sample_vless_node(), opts, Some(&policy)).unwrap();
+        let cfg: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let rules = cfg["routing"]["rules"].as_array().unwrap();
+        let policy_index = rules.iter().position(|r| r["domain"] == serde_json::json!(["domain:example.net"])).unwrap();
+        let protected_index = rules.iter().position(|r| r["domain"].as_array().is_some_and(|domains|
+            domains.iter().any(|d| d == "domain:chilix.ccwu.cc"))).unwrap();
+        assert!(protected_index < policy_index);
+        assert_eq!(rules[policy_index]["outboundTag"], expected);
+        let fallback_index = rules.iter().position(|r| r["network"] == "tcp,udp").unwrap();
+        assert!(policy_index < fallback_index);
+        assert_eq!(cfg["inbounds"][0]["port"], 17890);
+        assert_eq!(cfg["api"]["tag"], "api");
+        if label == "smart" {
+            assert_eq!(cfg["dns"]["servers"][0]["tag"], "dns-direct");
+            assert_eq!(cfg["dns"]["servers"][0]["expectedIPs"][0], "geoip:cn");
+            assert_eq!(cfg["dns"]["servers"][1]["tag"], "dns-proxy");
+            assert_eq!(cfg["dns"]["queryStrategy"], "UseIPv4");
+            assert!(cfg["inbounds"].as_array().unwrap().iter().any(|inbound| inbound["tag"] == "tun-in"));
+        }
+    }
+}
+
+#[test]
+fn remote_policy_rejects_unsafe_configurations() {
+    use aurestream_engine::XrayPolicy;
+    for invalid in [
+        serde_json::json!({"schemaVersion":2,"modes":{}}),
+        serde_json::json!({"schemaVersion":1,"modes":{"smart":{"rules":[{"type":"field","outboundTag":"direct","inboundTag":["api"]}]}}}),
+        serde_json::json!({"schemaVersion":1,"modes":{"smart":{"dns":{"servers":[{"address":"localhost","tag":"api"}]}}}}),
+        serde_json::json!({"schemaVersion":1,"modes":{"smart":{"rules":[{"type":"field","domain":["domain:test"],"outboundTag":"evil"}]}}}),
+    ] {
+        assert!(XrayPolicy::from_value(invalid).is_err());
     }
 }
 

@@ -7,8 +7,9 @@
 //! check — broke on the next sync and surfaced as `node_not_found`.
 //!
 //! The key here is derived from what actually identifies an endpoint
-//! (protocol + host + port + credential), hashed so it can travel to the
-//! frontend without carrying the credential with it.
+//! (protocol + host + port + credential + transport), hashed so it can travel to
+//! the frontend without carrying the credential with it. The old endpoint-only
+//! hash is accepted as an alias when upgrading saved selections.
 //!
 //! ## Evolving the format
 //!
@@ -23,11 +24,20 @@ use aurestream_config::ProxyNode;
 
 /// Current key format tag. Bump when the hashed inputs change — and move the
 /// previous builder into [`aliases`] rather than deleting it.
-const KEY_PREFIX: &str = "n2";
+const KEY_PREFIX: &str = "n3";
 
 /// Stable, credential-free identity of a node. Safe to hand to the frontend.
 pub fn node_key(node: &ProxyNode) -> String {
-    format!("{KEY_PREFIX}:{:032x}", fnv1a_128(identity_input(node).as_bytes()))
+    let transport = format!(
+        "{}|{}|{}|{}|{}|{}",
+        identity_input(node),
+        node.network,
+        node.host.as_deref().unwrap_or(""),
+        node.path.as_deref().unwrap_or(""),
+        node.grpc_service_name.as_deref().unwrap_or(""),
+        node.xhttp_mode.as_deref().unwrap_or("")
+    );
+    format!("{KEY_PREFIX}:{:032x}", fnv1a_128(transport.as_bytes()))
 }
 
 /// Endpoint-only identity: survives a credential rotation on the same server.
@@ -44,7 +54,12 @@ pub fn key_matches(stored: &str, node: &ProxyNode) -> bool {
 
 /// Every key form this node has ever been addressable by, newest first.
 fn aliases(node: &ProxyNode) -> Vec<String> {
-    vec![node_key(node), identity_input(node)]
+    let legacy = identity_input(node);
+    vec![
+        node_key(node),
+        format!("n2:{:032x}", fnv1a_128(legacy.as_bytes())),
+        legacy,
+    ]
 }
 
 /// The v1 key (AureStream 1.0.1) — a plaintext tuple. Still accepted on read
@@ -106,6 +121,19 @@ mod tests {
         assert!(!node_key(&node).contains("super-secret-uuid"));
     }
 
+    #[test]
+    fn key_distinguishes_transports_on_same_endpoint() {
+        let mut ws = vless("ws", "example.com", "same-uuid");
+        ws.network = "ws".into();
+        ws.path = Some("/connect".into());
+        let mut xhttp = ws.clone();
+        xhttp.network = "xhttp".into();
+        assert_ne!(node_key(&ws), node_key(&xhttp));
+        let mut other_path = xhttp.clone();
+        other_path.path = Some("/other".into());
+        assert_ne!(node_key(&other_path), node_key(&xhttp));
+    }
+
     /// The upgrade path that matters: 1.0.1 wrote the plaintext tuple into
     /// `engine-selection.json`. It must still resolve after this change.
     #[test]
@@ -113,6 +141,8 @@ mod tests {
         let node = vless("电信-69.68mb/s", "example.com", "uuid-1");
         let v1 = "vless|example.com|443|uuid-1";
         assert!(key_matches(v1, &node));
+        let old_hash = format!("n2:{:032x}", fnv1a_128(v1.as_bytes()));
+        assert!(key_matches(&old_hash, &node));
         assert!(key_matches(&node_key(&node), &node));
         assert!(!key_matches("vless|example.com|443|other", &node));
         assert!(!key_matches("", &node));

@@ -208,7 +208,19 @@ fn parse_fragment_param(raw: Option<&str>) -> Option<FragmentSpec> {
     }
 }
 
-fn apply_transport_from_params(node: &mut ProxyNode, params: &HashMap<String, String>) {
+fn valid_xhttp_mode(mode: &str) -> bool {
+    matches!(mode, "auto" | "packet-up" | "stream-up" | "stream-one")
+}
+
+fn parse_xhttp_extra(raw: &str) -> Option<serde_json::Value> {
+    if raw.len() > 8192 {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    value.is_object().then_some(value)
+}
+
+fn apply_transport_from_params(node: &mut ProxyNode, params: &HashMap<String, String>) -> bool {
     let net = normalize_network(
         get_param(params, "type")
             .or_else(|| get_param(params, "network"))
@@ -232,6 +244,20 @@ fn apply_transport_from_params(node: &mut ProxyNode, params: &HashMap<String, St
         "httpupgrade" | "xhttp" => {
             node.path = Some(get_param(params, "path").unwrap_or("/").to_string());
             node.host = get_param(params, "host").map(str::to_string);
+            if net == "xhttp" {
+                if let Some(mode) = get_param(params, "mode").filter(|mode| !mode.is_empty()) {
+                    if !valid_xhttp_mode(mode) {
+                        return false;
+                    }
+                    node.xhttp_mode = Some(mode.to_string());
+                }
+                if let Some(raw) = get_param(params, "extra").filter(|raw| !raw.is_empty()) {
+                    let Some(extra) = parse_xhttp_extra(raw) else {
+                        return false;
+                    };
+                    node.xhttp_extra = Some(extra);
+                }
+            }
         }
         _ => {}
     }
@@ -255,6 +281,7 @@ fn apply_transport_from_params(node: &mut ProxyNode, params: &HashMap<String, St
             node.reality_spider_x = get_param(params, "spx").map(str::to_string);
         }
     }
+    true
 }
 
 fn parse_host_port(host_port: &str, default_port: u16) -> (String, u16) {
@@ -299,7 +326,9 @@ fn parse_vless(uri: &str) -> Option<ProxyNode> {
             .to_string(),
     );
     node.flow = get_param(&params, "flow").map(str::to_string);
-    apply_transport_from_params(&mut node, &params);
+    if !apply_transport_from_params(&mut node, &params) {
+        return None;
+    }
     node.fragment = parse_fragment_param(get_param(&params, "fragment"));
     Some(node)
 }
@@ -333,7 +362,9 @@ fn parse_trojan(uri: &str) -> Option<ProxyNode> {
     let mut node = ProxyNode::new(name.clone(), "trojan", server, port);
     node.name = name;
     node.password = Some(password);
-    apply_transport_from_params(&mut node, &params);
+    if !apply_transport_from_params(&mut node, &params) {
+        return None;
+    }
     node.fragment = parse_fragment_param(get_param(&params, "fragment"));
     Some(node)
 }
@@ -437,6 +468,27 @@ fn parse_vmess(uri: &str) -> Option<ProxyNode> {
                     .to_string(),
             );
             node.host = cfg.get("host").and_then(|v| v.as_str()).map(str::to_string);
+            if net == "xhttp" {
+                if let Some(mode) = cfg.get("mode") {
+                    let mode = mode.as_str()?;
+                    if !mode.is_empty() {
+                        if !valid_xhttp_mode(mode) {
+                            return None;
+                        }
+                        node.xhttp_mode = Some(mode.to_string());
+                    }
+                }
+                if let Some(raw) = cfg.get("extra") {
+                    let extra = if let Some(raw) = raw.as_str() {
+                        parse_xhttp_extra(raw)?
+                    } else if raw.is_object() && raw.to_string().len() <= 8192 {
+                        raw.clone()
+                    } else {
+                        return None;
+                    };
+                    node.xhttp_extra = Some(extra);
+                }
+            }
         }
         _ => {}
     }

@@ -49,3 +49,31 @@ vless://uuid2@2.2.2.2:443?security=tls#Node2"#;
     assert_eq!(nodes[0].tag, "Node1");
     assert_eq!(nodes[1].tag, "Node2");
 }
+
+#[test]
+fn decodes_xhttp_alias_mode_and_extra() {
+    let uri = "vless://uuid@edge.example:443?security=tls&type=splithttp&host=front.example&path=%2Fconnect&mode=packet-up&extra=%7B%22scMaxEachPostBytes%22%3A1000000%7D#xhttp";
+    let node = decode_subscription_body(uri).unwrap().remove(0);
+    assert_eq!(node.network, "xhttp");
+    assert_eq!(node.path.as_deref(), Some("/connect"));
+    assert_eq!(node.host.as_deref(), Some("front.example"));
+    assert_eq!(node.xhttp_mode.as_deref(), Some("packet-up"));
+    assert_eq!(node.xhttp_extra.as_ref().unwrap()["scMaxEachPostBytes"], 1000000);
+}
+
+#[test]
+fn rejects_invalid_xhttp_extra_instead_of_dropping_it() {
+    let uri = "vless://uuid@edge.example:443?type=xhttp&extra=%5B1%2C2%5D#bad";
+    assert!(decode_subscription_body(uri).is_err());
+}
+
+#[test]
+fn decodes_vmess_xhttp_mode_and_extra() {
+    use base64::Engine as _;
+    let json = r#"{"v":"2","ps":"vm-xhttp","add":"edge.example","port":"443","id":"uuid","net":"xhttp","path":"/x","mode":"stream-up","extra":{"scMaxEachPostBytes":1024}}"#;
+    let uri = format!("vmess://{}", base64::engine::general_purpose::STANDARD.encode(json));
+    let node = decode_subscription_body(&uri).unwrap().remove(0);
+    assert_eq!(node.network, "xhttp");
+    assert_eq!(node.xhttp_mode.as_deref(), Some("stream-up"));
+    assert_eq!(node.xhttp_extra.as_ref().unwrap()["scMaxEachPostBytes"], 1024);
+}

@@ -103,6 +103,8 @@ pub async fn subs_sync(
     })?;
 
     log::info!("subs_sync begin");
+    // A manual subscription refresh also checks policy, independently of provider bodies.
+    crate::commands::policy::refresh_soon(&app);
     let client = api_client();
 
     // Access tokens live 2h; on expiry refresh once and retry rather than

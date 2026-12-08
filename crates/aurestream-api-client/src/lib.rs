@@ -1,16 +1,19 @@
 mod auth;
 mod error;
 mod subscriptions;
+mod xray_policy;
 
 pub use auth::{AuthTokens, PasswordResetResult, RefreshedTokens, RegisterPending, User};
 pub use error::ApiError;
 pub use subscriptions::{Subscription, UsageResponse};
+pub use xray_policy::XrayPolicyFetch;
 
 use auth::{
     login, logout, refresh, register, request_password_reset, verify_password_reset,
     verify_register,
 };
 use subscriptions::{fetch_subscription_body, list_subscriptions, report_subscription_usage};
+use xray_policy::fetch_xray_policy;
 
 pub const DEFAULT_BASE_URL: &str = "https://aurestream-api.chilix.ccwu.cc/api";
 
@@ -86,6 +89,16 @@ impl ApiClient {
         access_token: &str,
     ) -> Result<Vec<Subscription>, ApiError> {
         list_subscriptions(&self.http, &self.base, access_token).await
+    }
+
+    /// Fetch the authenticated Xray policy from the Worker. Pass the cached ETag
+    /// to receive `NotModified` when the version has not changed.
+    pub async fn fetch_xray_policy(
+        &self,
+        access_token: &str,
+        etag: Option<&str>,
+    ) -> Result<XrayPolicyFetch, ApiError> {
+        fetch_xray_policy(&self.http, &self.base, access_token, etag).await
     }
 
     /// Download raw subscription document from a provider URL (not the Worker API).

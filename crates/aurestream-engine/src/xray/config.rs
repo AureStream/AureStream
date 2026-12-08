@@ -6,6 +6,7 @@ use std::path::Path;
 use aurestream_config::{FragmentSpec, ProxyNode};
 use serde_json::{json, Value};
 
+use super::policy::XrayPolicy;
 use crate::EngineError;
 
 const PROXY_TAG_FALLBACK: &str = "proxy";
@@ -105,12 +106,13 @@ impl BuildOptions {
     }
 }
 
-pub fn write_xray_config_with_options(
+pub fn write_xray_config_with_policy(
     path: &Path,
     node: &ProxyNode,
     opts: BuildOptions,
+    policy: Option<&XrayPolicy>,
 ) -> Result<(), EngineError> {
-    let cfg = build_xray_config_value_with_options(node, opts)?;
+    let cfg = build_xray_config_value_with_policy(node, opts, policy)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| {
@@ -125,15 +127,18 @@ pub fn write_xray_config_with_options(
     Ok(())
 }
 
-pub fn build_xray_config_value_with_options(
+pub fn build_xray_config_value_with_policy(
     node: &ProxyNode,
     opts: BuildOptions,
+    policy: Option<&XrayPolicy>,
 ) -> Result<Value, EngineError> {
+    if let Some(policy) = policy { policy.validate()?; }
+    let mode = policy.and_then(|policy| policy.mode(opts.smart_routing));
     let proxy_transport = node.network.to_ascii_lowercase();
     // Fragmenting every TLS ClientHello on WS/HTTP Upgrade adds 30–50ms per
     // handshake and can EOF the tunnel. Disable for those transports in both
     // TUN and system-proxy mode.
-    let allow_fragment = !matches!(proxy_transport.as_str(), "ws" | "httpupgrade");
+    let allow_fragment = !matches!(proxy_transport.as_str(), "ws" | "httpupgrade" | "xhttp");
     let (proxy_outbound, fragment_outbound) = map_proxy_outbound(node, allow_fragment)?;
     let proxy_tag = proxy_outbound
         .get("tag")
@@ -158,11 +163,15 @@ pub fn build_xray_config_value_with_options(
                         "action": "hijack"
                     },
                     {
-                        "action": "return",
-                        "rCode": 0
+                        // Preserve SRV, HTTPS, TXT and other non-address records.
+                        // Cloudflare Tunnel (used by T3 Code remote access) needs SRV.
+                        "action": "direct"
                     }
                 ]
-            }
+            },
+            // Non-address queries must use the node, not the physical network's
+            // DNS server: it can return FORMERR for SRV even when DoH succeeds.
+            "streamSettings": { "sockopt": { "dialerProxy": proxy_tag.clone() } }
         }));
     }
     let domain_strategy = if opts.enable_ipv6 { "UseIP" } else { "UseIPv4" };
@@ -210,15 +219,14 @@ pub fn build_xray_config_value_with_options(
 
     // Built-in DNS query traffic (dns.tag / per-server tag) — before business rules.
     // See https://xtls.github.io/document/level-1/routing-with-dns.html
-    let use_dns_module = opts.enable_tun || opts.smart_routing;
+    let use_dns_module = opts.enable_tun || opts.smart_routing
+        || mode.and_then(|mode| mode.dns.as_ref()).is_some();
     if use_dns_module {
-        if opts.smart_routing {
-            rules.push(json!({
-                "type": "field",
-                "inboundTag": ["dns-intranet", "dns-direct"],
-                "outboundTag": "direct"
-            }));
-        }
+        rules.push(json!({
+            "type": "field",
+            "inboundTag": ["dns-intranet", "dns-direct"],
+            "outboundTag": "direct"
+        }));
         rules.push(json!({
             "type": "field",
             "inboundTag": ["dns-proxy"],
@@ -292,6 +300,12 @@ pub fn build_xray_config_value_with_options(
         ],
         "outboundTag": "direct"
     }));
+
+    // Site rules can refine routing but must follow API, DNS capture, LAN and
+    // subscription protection. They precede built-in geo rules and the catch-all.
+    if let Some(custom) = mode.and_then(|mode| mode.rules.as_ref()) {
+        rules.extend(custom.iter().map(|rule| rule.into_xray(&proxy_tag)));
+    }
 
     if opts.smart_routing {
         // Prefer geosite/geoip when assets present; harmless if missing at dial time for non-matching.
@@ -376,7 +390,12 @@ pub fn build_xray_config_value_with_options(
     });
 
     if use_dns_module {
-        root["dns"] = build_dns_config(opts.smart_routing, opts.enable_ipv6);
+        let base = build_dns_config(opts.smart_routing, opts.enable_ipv6);
+        root["dns"] = if let Some(dns) = mode.and_then(|mode| mode.dns.as_ref()) {
+            dns.into_xray(base)
+        } else {
+            base
+        };
     }
 
     Ok(root)
@@ -763,9 +782,12 @@ fn build_stream_settings(node: &ProxyNode) -> Option<Value> {
                 );
                 if let Some(host) = &node.host {
                     xh.insert("host".into(), Value::String(host.clone()));
-                    let mut headers = serde_json::Map::new();
-                    headers.insert("Host".into(), Value::String(host.clone()));
-                    xh.insert("headers".into(), Value::Object(headers));
+                }
+                if let Some(mode) = &node.xhttp_mode {
+                    xh.insert("mode".into(), Value::String(mode.clone()));
+                }
+                if let Some(extra) = &node.xhttp_extra {
+                    xh.insert("extra".into(), extra.clone());
                 }
                 stream.insert("xhttpSettings".into(), Value::Object(xh));
             }
