@@ -72,7 +72,6 @@ pub async fn auth_login(
     })?;
     log::info!("auth_login ok email={}", user.email);
     emit_auth_changed(&app, Some(user.clone()));
-    crate::commands::policy::refresh_soon(&app);
     Ok(user)
 }
 
@@ -166,7 +165,6 @@ pub async fn auth_restore(
             // next authenticated request will retry the refresh.
             log::info!("auth_restore: transient refresh failure, keeping cached session");
             emit_auth_changed(&app, Some(user.clone()));
-            crate::commands::policy::refresh_soon(&app);
             return Ok(Some(user));
         }
 
@@ -179,6 +177,5 @@ pub async fn auth_restore(
 
     log::info!("auth_restore session=verified");
     emit_auth_changed(&app, Some(user.clone()));
-    crate::commands::policy::refresh_soon(&app);
     Ok(Some(user))
 }

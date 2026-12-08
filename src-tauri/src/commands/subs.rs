@@ -1,12 +1,12 @@
-//! Subscription sync IPC + `subs-updated` events.
+//! Subscription sync IPC + `subs-updated` events (in-memory only, parsed via `libXray`).
 
-use std::collections::HashMap;
+use std::sync::Arc;
 
 use aurestream_api_client::{ApiClient, ApiError, Subscription};
+use aurestream_engine::{resolve_libxray_path, shared_libxray, LibXray, ParsedNode};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
-use crate::commands::subs_parse::extract_nodes_from_body;
 use crate::state::{AuthState, NodeInfo, SubSummary, SubsSnapshot, SubsState};
 
 pub const SUBS_UPDATED_EVENT: &str = "subs-updated";
@@ -24,7 +24,7 @@ impl From<&SubsSnapshot> for SubsUpdatedPayload {
         Self {
             subscriptions: snap.subscriptions.clone(),
             active_id: snap.active_id.clone(),
-            nodes: snap.nodes.clone(),
+            nodes: snap.nodes.iter().map(NodeInfo::from).collect(),
         }
     }
 }
@@ -46,11 +46,22 @@ impl From<ApiError> for SubsIpcError {
     }
 }
 
+impl std::fmt::Display for SubsIpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.code)
+    }
+}
+
 pub(crate) fn api_client() -> ApiClient {
     match std::env::var("AURESTREAM_API_BASE") {
         Ok(base) if !base.trim().is_empty() => ApiClient::with_base(base),
         _ => ApiClient::new(),
     }
+}
+
+pub(crate) fn load_shared_libxray() -> Result<Arc<LibXray>, String> {
+    let path = resolve_libxray_path().map_err(|e| e.to_string())?;
+    shared_libxray(&path).map_err(|e| e.to_string())
 }
 
 pub(crate) fn emit_subs_updated(app: &AppHandle, snap: &SubsSnapshot) {
@@ -76,25 +87,18 @@ fn pick_active_id(previous: Option<&str>, subscriptions: &[SubSummary]) -> Optio
     subscriptions.first().map(|s| s.id.clone())
 }
 
-/// List cached subscriptions / nodes from local `subs.json` (no network).
-#[tauri::command]
-pub fn subs_list(subs: State<'_, SubsState>) -> Result<SubsUpdatedPayload, String> {
-    let snap = subs.snapshot()?;
-    Ok(SubsUpdatedPayload::from(&snap))
-}
-
 /// True for API errors that a token refresh could plausibly fix.
 pub(crate) fn is_expired_token(err: &ApiError) -> bool {
     err.status == 401 && err.code == "invalid_token"
 }
 
-/// Pull Worker subscription list, download each provider body, persist, emit `subs-updated`.
-#[tauri::command]
-pub async fn subs_sync(
-    app: AppHandle,
-    auth: State<'_, AuthState>,
-    subs: State<'_, SubsState>,
-) -> Result<SubsUpdatedPayload, SubsIpcError> {
+/// Pull Worker subscription list, download provider bodies, parse via `libXray`,
+/// update in-memory `SubsState`, and optionally emit `subs-updated`.
+pub(crate) async fn fetch_and_parse_subs(
+    auth: &AuthState,
+    subs: &SubsState,
+    app: Option<&AppHandle>,
+) -> Result<SubsSnapshot, SubsIpcError> {
     let _operation_guard = subs.lock_operations().await;
     let token = auth.access_token().ok_or(SubsIpcError {
         code: "not_authenticated".to_string(),
@@ -103,12 +107,8 @@ pub async fn subs_sync(
     })?;
 
     log::info!("subs_sync begin");
-    // A manual subscription refresh also checks policy, independently of provider bodies.
-    crate::commands::policy::refresh_soon(&app);
     let client = api_client();
 
-    // Access tokens live 2h; on expiry refresh once and retry rather than
-    // forcing the user back through login.
     let remote = match client.list_subscriptions(&token).await {
         Ok(remote) => remote,
         Err(err) if is_expired_token(&err) => {
@@ -129,34 +129,63 @@ pub async fn subs_sync(
     let summaries: Vec<SubSummary> = remote.iter().map(to_summary).collect();
     let active_id = pick_active_id(previous.active_id.as_deref(), &summaries);
 
-    let mut bodies: HashMap<String, String> = HashMap::new();
+    let mut bodies: Vec<String> = Vec::new();
+    let mut last_body_err: Option<ApiError> = None;
     for sub in &remote {
+        if active_id.as_deref().is_some() && active_id.as_deref() != Some(sub.id.as_str()) {
+            continue;
+        }
         match client.fetch_subscription_body(&sub.url).await {
-            Ok(body) => {
-                bodies.insert(sub.id.clone(), body);
-            }
+            Ok(body) if !body.trim().is_empty() => bodies.push(body),
+            Ok(_) => log::warn!("subs_sync empty body id={}", sub.id),
             Err(err) => {
-                // Keep prior body for this id if fetch fails so UI still has nodes.
-                if let Some(prev) = previous.bodies.get(&sub.id) {
-                    bodies.insert(sub.id.clone(), prev.clone());
-                }
                 log::warn!("subs_sync body fetch failed id={}: {err}", sub.id);
+                last_body_err = Some(err);
             }
         }
     }
 
-    let nodes = active_id
-        .as_ref()
-        .and_then(|id| bodies.get(id))
-        .map(|body| extract_nodes_from_body(body))
-        .unwrap_or_default();
+    if bodies.is_empty() {
+        if let Some(err) = last_body_err {
+            return Err(SubsIpcError::from(err));
+        }
+    }
+
+    let nodes: Vec<ParsedNode> = if bodies.is_empty() {
+        Vec::new()
+    } else {
+        let libxray = load_shared_libxray().map_err(|code| SubsIpcError {
+            code,
+            status: 0,
+            retry_after: None,
+        })?;
+        tokio::task::spawn_blocking(move || {
+            let mut parsed = Vec::new();
+            for body in bodies {
+                let mut batch = libxray
+                    .convert_share_links(&body)
+                    .map_err(|e| e.to_string())?;
+                parsed.append(&mut batch);
+            }
+            Ok::<Vec<ParsedNode>, String>(parsed)
+        })
+        .await
+        .map_err(|e| SubsIpcError {
+            code: format!("subs_parse_panicked: {e}"),
+            status: 0,
+            retry_after: None,
+        })?
+        .map_err(|code| SubsIpcError {
+            code,
+            status: 0,
+            retry_after: None,
+        })?
+    };
 
     let snapshot = SubsSnapshot {
-        schema_version: crate::state::SUBS_SCHEMA_VERSION,
         subscriptions: summaries,
         active_id,
         nodes,
-        bodies,
     };
 
     log::info!(
@@ -172,11 +201,26 @@ pub async fn subs_sync(
         retry_after: None,
     })?;
 
-    if let Some(engine) = app.try_state::<crate::commands::engine::EngineAppState>() {
-        crate::commands::engine::reconcile_persisted_state(&subs, &engine);
-        crate::commands::engine::emit_reconciled_selection(&app, &engine);
+    if let Some(app) = app {
+        emit_subs_updated(app, &snapshot);
     }
+    Ok(snapshot)
+}
 
-    emit_subs_updated(&app, &snapshot);
+/// Return current in-memory subscriptions and parsed nodes (no network).
+#[tauri::command]
+pub fn subs_list(subs: State<'_, SubsState>) -> Result<SubsUpdatedPayload, String> {
+    let snap = subs.snapshot()?;
+    Ok(SubsUpdatedPayload::from(&snap))
+}
+
+/// Pull Worker subscription list, download provider body, parse via `libXray`, emit `subs-updated`.
+#[tauri::command]
+pub async fn subs_sync(
+    app: AppHandle,
+    auth: State<'_, AuthState>,
+    subs: State<'_, SubsState>,
+) -> Result<SubsUpdatedPayload, SubsIpcError> {
+    let snapshot = fetch_and_parse_subs(&auth, &subs, Some(&app)).await?;
     Ok(SubsUpdatedPayload::from(&snapshot))
 }

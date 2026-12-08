@@ -50,7 +50,7 @@ impl fmt::Display for KernelId {
 pub struct KernelLaunchSpec {
     pub id: KernelId,
     pub config_filename: &'static str,
-    pub executable: PathBuf,
+    pub libxray_path: PathBuf,
     pub asset_dir: Option<PathBuf>,
 }
 

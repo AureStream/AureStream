@@ -214,6 +214,7 @@ pub fn stop_tun() -> Result<(), TunError> {
     }
 }
 
+#[allow(dead_code)]
 fn not_installed_error() -> TunError {
     #[cfg(target_os = "windows")]
     {

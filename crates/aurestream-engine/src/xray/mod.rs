@@ -137,7 +137,7 @@ impl Engine for XrayEngine {
         Ok(KernelLaunchSpec {
             id: KernelId::XRAY,
             config_filename: CONFIG_FILENAME,
-            executable: self.resolve_lib_path()?,
+            libxray_path: self.resolve_lib_path()?,
             asset_dir: self.resolve_assets(),
         })
     }
