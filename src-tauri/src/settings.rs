@@ -108,7 +108,7 @@ pub async fn settings_set(
     }
 
     state.save(&current)?;
-    crate::tray::refresh_menu(&app);
+    crate::tray::refresh_tray(&app);
     let _ = app.emit(APP_SETTINGS_CHANGED_EVENT, &current);
 
     Ok(current)

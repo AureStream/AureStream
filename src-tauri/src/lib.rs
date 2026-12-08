@@ -1,5 +1,6 @@
 //! AureStream v2 Tauri shell — auth + subscriptions + engine event bus + tray.
 
+mod alert;
 mod commands;
 mod logging;
 mod persist;
@@ -32,7 +33,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(logging::plugin())
-        .manage(TrayState::new())
+        .manage(TrayState::default())
         .setup(|app| {
             let handle = app.handle().clone();
             logging::spawn_log_maintenance(&handle);

@@ -250,10 +250,6 @@ impl EngineAppState {
             })
     }
 
-    pub fn engine_state_raw(&self) -> EngineState {
-        self.engine.state()
-    }
-
     fn record_emitted(&self, payload: &EngineStatePayload) {
         if let Ok(mut guard) = self.last_emitted.lock() {
             *guard = payload.clone();
@@ -461,7 +457,7 @@ fn new_session_id() -> String {
 fn emit_engine_state(app: &AppHandle, engine_state: &EngineAppState, payload: &EngineStatePayload) {
     engine_state.record_emitted(payload);
     let _ = app.emit(ENGINE_STATE_EVENT, payload.clone());
-    crate::tray::on_engine_payload(app);
+    crate::tray::refresh_tray(app);
 }
 
 fn emit_local_traffic(app: &AppHandle, engine_state: &EngineAppState) {
@@ -821,19 +817,21 @@ pub fn reconcile_stale_runtime(engine_state: &EngineAppState) {
     engine_state.finish_capture_cleanup(!failed);
 }
 
-/// Synchronous shell hook for the final Tauri exit event.
-pub fn cleanup_on_exit(app: &AppHandle) {
+/// Async engine cleanup used on quit from both tray and Tauri exit event.
+pub async fn cleanup_on_exit_async(app: &AppHandle) {
     let Some(engine_state) = app.try_state::<EngineAppState>() else {
         let _ = clear_system_proxy();
         return;
     };
-    let result = tauri::async_runtime::block_on(async {
-        let _guard = engine_state.gate.lock().await;
-        cleanup_runtime(app, &engine_state).await
-    });
-    if let Err(e) = result {
+    let _guard = engine_state.gate.lock().await;
+    if let Err(e) = cleanup_runtime(app, &engine_state).await {
         log::warn!("engine cleanup on exit incomplete: {e}");
     }
+}
+
+/// Synchronous shell hook for the final Tauri exit event.
+pub fn cleanup_on_exit(app: &AppHandle) {
+    tauri::async_runtime::block_on(cleanup_on_exit_async(app));
 }
 
 pub async fn handle_runtime_failure(app: &AppHandle, reason: String) {
@@ -850,7 +848,7 @@ pub async fn handle_runtime_failure(app: &AppHandle, reason: String) {
     }
 
     fail_cleanup(app, &engine_state, reason.clone()).await;
-    crate::tray::emit_error_alert(app, "连接已中断", reason);
+    crate::alert::emit_error_alert(app, "连接已中断", reason);
 }
 
 pub fn spawn_engine_health_monitor(app: &AppHandle) {
@@ -1289,51 +1287,6 @@ pub async fn engine_stop(
     Ok(engine.last_payload())
 }
 
-/// Tray / shell: start system-proxy capture.
-pub async fn tray_start_system(app: &AppHandle) -> Result<(), String> {
-    let auth = app
-        .try_state::<AuthState>()
-        .ok_or_else(|| "auth_state_missing".to_string())?;
-    let subs = app
-        .try_state::<SubsState>()
-        .ok_or_else(|| "subs_state_missing".to_string())?;
-    let engine = app
-        .try_state::<EngineAppState>()
-        .ok_or_else(|| "engine_state_missing".to_string())?;
-
-    require_auth(&auth)?;
-    let smart = engine.prefs().smart_routing;
-    let _guard = engine.gate.lock().await;
-    connect_pipeline(
-        app,
-        &auth,
-        &subs,
-        &engine,
-        None,
-        CaptureMode::SystemProxy,
-        smart,
-    )
-    .await
-}
-
-/// Tray / shell: start TUN capture when helper is available.
-pub async fn tray_start_tun(app: &AppHandle) -> Result<(), String> {
-    let auth = app
-        .try_state::<AuthState>()
-        .ok_or_else(|| "auth_state_missing".to_string())?;
-    let subs = app
-        .try_state::<SubsState>()
-        .ok_or_else(|| "subs_state_missing".to_string())?;
-    let engine = app
-        .try_state::<EngineAppState>()
-        .ok_or_else(|| "engine_state_missing".to_string())?;
-
-    require_auth(&auth)?;
-    let smart = engine.prefs().smart_routing;
-    let _guard = engine.gate.lock().await;
-    connect_pipeline(app, &auth, &subs, &engine, None, CaptureMode::Tun, smart).await
-}
-
 /// Background task executed on application startup to auto-connect if configured.
 pub async fn auto_connect_on_startup(app: &AppHandle) {
     let Some(settings_state) = app.try_state::<crate::settings::SettingsState>() else {
@@ -1378,44 +1331,15 @@ pub async fn auto_connect_on_startup(app: &AppHandle) {
     let _guard = engine.gate.lock().await;
     match connect_pipeline(app, &auth, &subs, &engine, None, mode, smart).await {
         Ok(()) => {
-            crate::tray::refresh_menu(app);
+            crate::tray::refresh_tray(app);
             log::info!("startup auto-connect successful");
         }
         Err(e) => {
-            crate::tray::refresh_menu(app);
+            crate::tray::refresh_tray(app);
             log::error!("startup auto-connect failed: {e}");
-            crate::tray::emit_error_alert(
-                app,
-                "自动连接失败",
-                crate::tray::humanize_tray_error(&e),
-            );
+            crate::alert::emit_error_alert(app, "自动连接失败", e);
         }
     }
-}
-
-/// Tray / shell: clear system proxy and stop core.
-pub async fn tray_stop(app: &AppHandle) -> Result<(), String> {
-    let Some(engine) = app.try_state::<EngineAppState>() else {
-        let _ = clear_system_proxy();
-        return Ok(());
-    };
-
-    let _guard = engine.gate.lock().await;
-    let state = engine.last_payload().state;
-    if state == "idle"
-        && engine.cleanup_mode() == CaptureMode::Off
-        && matches!(engine.engine.state(), EngineState::Idle)
-    {
-        return Ok(());
-    }
-
-    emit_from(app, &engine, EngineState::Stopping);
-    if let Err(reason) = cleanup_runtime(app, &engine).await {
-        emit_failed(app, &engine, reason.clone());
-        return Err(reason);
-    }
-    emit_from(app, &engine, EngineState::Idle);
-    Ok(())
 }
 
 #[cfg(test)]
