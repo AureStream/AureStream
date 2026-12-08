@@ -178,7 +178,9 @@ const codesignArgs = [
   "--identifier",
   label,
 ];
-if (signingIdentity !== "-") {
+// Hardened Runtime enables Library Validation, which rejects dlopen() of
+// libXray.dylib on self-issued certs (TeamIdentifier=not set).
+if (signingIdentity.startsWith("Developer ID ")) {
   codesignArgs.push("--options", "runtime", "--timestamp");
 }
 codesignArgs.push(finalOut);

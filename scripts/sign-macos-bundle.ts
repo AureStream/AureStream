@@ -90,7 +90,10 @@ function codesign(target: string, identifier: string, extra: string[] = []) {
     identifier,
     ...extra,
   ];
-  if (identity !== "-") {
+  // Hardened Runtime enables Library Validation, which rejects dlopen() of
+  // libXray.dylib on self-issued certs (TeamIdentifier=not set). Only enable
+  // it for Apple Developer ID certificates.
+  if (identity.startsWith("Developer ID ")) {
     args.push("--options", "runtime", "--timestamp");
   }
   args.push(target);
