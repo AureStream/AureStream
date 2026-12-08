@@ -92,19 +92,16 @@ AureStream/
   4. **启动内核**：系统代理模式走主进程 `libXray.run_xray()` + 设置系统代理；TUN 模式交给提权 helper 加载 `libXray` 启动。
 - **App 启动 / 登录后 / 节点页手动刷新**：同样复用第 1–2 步拉取最新订阅更新内存节点列表，供选节点与测速使用。
 
-### 4.3 配置拼装（标准 Xray 远程 `dns`/`routing` + 硬保护规则 + `metrics` + TUN）
-删除自定义 `XrayPolicy` schema 与 388 行 `policy.rs` 校验层。远程策略接口直接下发标准 Xray JSON 片段（按模式提供 `smart` / `global` 下的标准 `dns` 与 `routing.rules`，代理出口统一使用 `"proxy"`；建议与旧版客户端通过新版本字段/路径隔离）：
-- `log`：`access` / `error` 直接指向应用日志目录下的 `aurestream-core-YYYY-MM-DD.log`（去掉子进程 stdout/stderr 管道转发）。
-- `stats` + `metrics`（`listen: "127.0.0.1:<metrics_port>"`）+ `policy.system`（开启 outbound uplink/downlink 统计）；**移除 `api` 入站（`dokodemo-door`）与 `StatsService` gRPC 调用**。
-- `inbounds`：
-  - 系统代理模式：本地 `mixed`（SOCKS5 + HTTP）入站。
-  - TUN 模式：本地 `mixed` + `tun-in` 入站（保留三端既有 TUN 配置与路由排除规则）。
-- `outbounds`：`[selected_node.outbound_json (强制 tag="proxy"), dns-out (TUN 模式), direct, block]`。
-- `routing.rules`（硬保护规则置顶 + 远程规则追加 + 兜底）：
-  1. 客户端固定前置硬保护规则（不可被远程覆盖）：DNS 防回环、TUN 53 端口劫持与杂包拦截、局域网/私有 IP 直连、控制面域名 `chilix.ccwu.cc` 直连。
-  2. 追加远程下发的标准 Xray `routing.rules`（若远程策略拉取失败，回落到极简内置默认规则：`geoip:private`/`geosite:cn`/`geoip:cn` 直连）。
-  3. 末尾兜底：`tcp,udp` → `"proxy"`。
-- `dns`：直接使用远程下发的标准 Xray `dns` 对象（若远程缺省或拉取失败，回落到内置默认 DNS）。
+### 4.3 配置拼装（Worker 完整 Xray JSON 模板 + 客户端仅覆盖节点与本地运行时项）
+删除自定义 `XrayPolicy` schema 与 388 行 `policy.rs`，大幅精简 `config.rs`（目标 ≤ 150 行）。Worker 直接下发标准 Xray JSON 模板（按 `smart` / `global` 提供完整 `dns`、`routing`、`outbounds` 骨架等；拉取失败时回落到客户端极简内置默认模板）。客户端只做 4 处最小覆盖/注入：
+1. **覆盖代理节点 `outbound`**：将 `libXray` 解析出的选中节点 `outbound_json` 强制设 `tag: "proxy"`，替换模板 `outbounds` 中 `tag == "proxy"` 的项（若不存在则插入到 `outbounds[0]`）。
+2. **注入本地运行时字段**：
+   - `log.error` 指向应用日志目录下的 `aurestream-core-YYYY-MM-DD.log`；
+   - `stats: {}`、`metrics: { "tag": "metrics_out", "listen": "127.0.0.1:<metrics_port>" }`、`policy.system.statsOutbound{Uplink,Downlink}: true`（供 `/debug/vars` 实时流量统计，移除 `api` 入站与 gRPC `StatsService`）。
+3. **适配本地入站（系统代理 / TUN）**：
+   - 若模板含 `mixed` 入站则更新其本地 `port`，否则补一个本地 `127.0.0.1:<socks_port>` `mixed` 入站；
+   - TUN 模式时确保存在 `tun-in`（含 `utun233` 与 `autoSystemRoutingTable`）与 `dns-out`（模板未提供时自动补齐）。
+4. **控制面防锁死**：在 `routing.rules` 最前固定插入 `domain:chilix.ccwu.cc -> direct`，避免远程规则误配导致无法拉取新配置。
 
 ### 4.4 状态机
 保留现有 `Idle -> Starting -> Running -> Stopping -> Idle`（及 `Failed`）状态机：

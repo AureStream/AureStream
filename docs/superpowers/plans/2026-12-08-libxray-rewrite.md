@@ -290,12 +290,13 @@ Expected: FAIL (missing `LibXray`, `extract_remote_policy`, `query_metrics_stats
    - Extracts `server`/`port` from `outbound["settings"]` (`address`/`port`, or `vnext[0]`, or `servers[0]`).
 3. `crates/aurestream-engine/src/metrics.rs`:
    - HTTP GET `http://127.0.0.1:{metrics_port}/debug/vars`, parses `stats.outbound.proxy.{uplink,downlink}` (defaulting to 0 if no traffic yet).
-4. `crates/aurestream-engine/src/xray/config.rs`:
-   - Replaces `ProxyNode` mapping with cloning `node.outbound_json` and forcing `outbound["tag"] = json!("proxy")`.
-   - Removes `api` (`dokodemo-door`) inbound and `api` section; adds `"metrics": { "tag": "metrics_out", "listen": format!("127.0.0.1:{}", opts.metrics_port) }`.
-   - Sets `"log": { "loglevel": "warning", "error": log_path, "access": "none" }` when `opts.log_path` is provided.
-   - `routing.rules`: hard-protection rules first (DNS loop guard, TUN port 53 + link-local/NetBIOS, LAN CIDR direct, `domain:chilix.ccwu.cc` direct) → remote `rules` (or minimal built-in CN/private fallback when `remote` is `None`) → catch-all `proxy`.
-   - `dns`: uses `remote.dns` directly when present, otherwise built-in default DNS.
+4. `crates/aurestream-engine/src/xray/config.rs`（大幅精简至 ~150 行）：
+   - 接收 Worker 下发的完整标准 Xray JSON 模板（支持顶层直接是 Xray JSON，或 `{ "modes": { "smart": {...}, "global": {...} } }`；拉取失败时用极简内置默认模板）。
+   - 仅做 4 处最小覆盖/注入：
+     1. 将 `node.outbound_json` 强制设 `tag = "proxy"`，替换 `outbounds` 中 `tag == "proxy"` 的项（不存在则插到 `outbounds[0]`）。
+     2. 注入 `metrics`（`127.0.0.1:<metrics_port>`）、`stats: {}`、`policy.system.statsOutbound{Uplink,Downlink}: true` 与 `log.error` 路径（移除 `api` 入站）。
+     3. 适配本地 `mixed` 入站端口；TUN 模式时自动确保存在 `tun-in`（`utun233` + `autoSystemRoutingTable`）和 `dns-out`。
+     4. 在 `routing.rules[0]` 固定前置 `domain:chilix.ccwu.cc -> direct` 防止控制面被锁死。
 5. `crates/aurestream-engine/src/xray/mod.rs`:
    - `XrayEngine` holds `Arc<LibXray>` (lazily loaded once per process via `OnceLock` so only one Go runtime is ever loaded).
    - `start()` builds config JSON and calls `lib.run_xray(&json, asset_dir)` in-process; `stop()` calls `lib.stop_xray()`.
