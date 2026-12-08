@@ -92,15 +92,19 @@ AureStream/
   4. **启动内核**：系统代理模式走主进程 `libXray.run_xray()` + 设置系统代理；TUN 模式交给提权 helper 加载 `libXray` 启动。
 - **App 启动 / 登录后 / 节点页手动刷新**：同样复用第 1–2 步拉取最新订阅更新内存节点列表，供选节点与测速使用。
 
-### 4.3 配置拼装（含远程 `XrayPolicy`、日志、metrics、TUN）
-保留现有 `XrayPolicy` 校验逻辑，拼装最终 Xray JSON：
+### 4.3 配置拼装（标准 Xray 远程 `dns`/`routing` + 硬保护规则 + `metrics` + TUN）
+删除自定义 `XrayPolicy` schema 与 388 行 `policy.rs` 校验层。远程策略接口直接下发标准 Xray JSON 片段（按模式提供 `smart` / `global` 下的标准 `dns` 与 `routing.rules`，代理出口统一使用 `"proxy"`；建议与旧版客户端通过新版本字段/路径隔离）：
 - `log`：`access` / `error` 直接指向应用日志目录下的 `aurestream-core-YYYY-MM-DD.log`（去掉子进程 stdout/stderr 管道转发）。
-- `stats` + `metrics`（`listen: "127.0.0.1:<metrics_port>"`）+ `policy.system`（开启 outbound uplink/downlink 统计）。
+- `stats` + `metrics`（`listen: "127.0.0.1:<metrics_port>"`）+ `policy.system`（开启 outbound uplink/downlink 统计）；**移除 `api` 入站（`dokodemo-door`）与 `StatsService` gRPC 调用**。
 - `inbounds`：
-  - 系统代理模式：本地 SOCKS5 + HTTP 入站。
-  - TUN 模式：TUN 入站（保留三端既有 TUN 配置与路由排除规则）。
-- `outbounds`：`[selected_node.outbound_json (tag="proxy"), direct, block]`。
-- `dns` & `routing`：合并远程 `XrayPolicy`（智能分流 / 全局模式）。
+  - 系统代理模式：本地 `mixed`（SOCKS5 + HTTP）入站。
+  - TUN 模式：本地 `mixed` + `tun-in` 入站（保留三端既有 TUN 配置与路由排除规则）。
+- `outbounds`：`[selected_node.outbound_json (强制 tag="proxy"), dns-out (TUN 模式), direct, block]`。
+- `routing.rules`（硬保护规则置顶 + 远程规则追加 + 兜底）：
+  1. 客户端固定前置硬保护规则（不可被远程覆盖）：DNS 防回环、TUN 53 端口劫持与杂包拦截、局域网/私有 IP 直连、控制面域名 `chilix.ccwu.cc` 直连。
+  2. 追加远程下发的标准 Xray `routing.rules`（若远程策略拉取失败，回落到极简内置默认规则：`geoip:private`/`geosite:cn`/`geoip:cn` 直连）。
+  3. 末尾兜底：`tcp,udp` → `"proxy"`。
+- `dns`：直接使用远程下发的标准 Xray `dns` 对象（若远程缺省或拉取失败，回落到内置默认 DNS）。
 
 ### 4.4 状态机
 保留现有 `Idle -> Starting -> Running -> Stopping -> Idle`（及 `Failed`）状态机：
@@ -133,7 +137,7 @@ AureStream/
 ## 6. 测速与实时流量统计
 
 - **延迟测速**：后端提供基于 `libXray.ping_batch` 的测速命令（分批每批 ≤ 5 并发，带超时与测试 URL `https://www.gstatic.com/generate_204`），返回每节点真实代理延迟（ms）或失败状态；前端测速入口做最小兼容适配，复用现有节点列表延迟展示与排序。
-- **实时流量统计**：保留现有通过 HTTP 轮询 Xray `metrics` 端点（`http://127.0.0.1:<port>/debug/vars`）采样上传/下载速率与累计流量的逻辑，系统代理和 TUN 模式下一致工作。
+- **实时流量统计**：删掉 Xray `api` (`StatsService` gRPC) 客户端与 `dokodemo-door` 入站，统一改为通过 HTTP GET 轮询 Xray `metrics` 端点（`http://127.0.0.1:<port>/debug/vars`）读取 `stats.outbound.proxy.{uplink,downlink}` 采样实时速率与累计流量，系统代理和 TUN 模式下一致工作。
 
 ---
 
@@ -160,7 +164,7 @@ AureStream/
 
 1. 删除 `crates/aurestream-config/` 及其 workspace 成员注册。
 2. 移除 `tauri-plugin-autostart` 及 `settings.rs`、`lib.rs`、前端设置页中的开机启动与静默启动逻辑。
-3. 精简 `src-tauri/src/persist.rs`、`state.rs` 与 `commands/policy.rs`：删除 `subs.json`、`policy.json` 落盘、后台定时 `spawn_refresher`、旧版 schema 迁移、`bodies -> nodes` 重建、`reconcile_persisted_state` 与 `docs/persist-compat.md` 引用，仅保留 `auth-session.json` 与极简 `prefs.json` 原子读写。
+3. 精简 `src-tauri/src/persist.rs`、`state.rs` 与 `commands/policy.rs`，删除 `crates/aurestream-engine/src/xray/policy.rs`：去掉 `subs.json`、`policy.json` 落盘、后台定时 `spawn_refresher`、自定义 `XrayPolicy` schema 校验、旧版 schema 迁移、`bodies -> nodes` 重建、`reconcile_persisted_state` 与 `docs/persist-compat.md` 引用，仅保留 `auth-session.json` 与极简 `prefs.json` 原子读写。
 4. 清理失效的 sidecar 集成测试（`smoke_sidecar.rs` / `xhttp_sidecar.rs` / `dns_srv_sidecar.rs`），替换为基于 `libXray` FFI 的单元测试与集成测试。
 
 ---
