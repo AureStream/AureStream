@@ -49,3 +49,4 @@ src-tauri/resources/rules/
 scripts/tmp/
 .worktrees/
 .superpowers/
+.workbuddy/
