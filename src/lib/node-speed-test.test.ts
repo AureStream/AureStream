@@ -71,4 +71,34 @@ describe("node speed test via ping_nodes", () => {
       testNodesLatencyBatch(["id-1"], () => {}),
     ).rejects.toBe("请先断开连接后再测速")
   })
+
+  it("chunks more than 5 nodes into batches of 5 and reports progressively", async () => {
+    invokeMock
+      .mockResolvedValueOnce([
+        { nodeId: "n1", success: true, delayMs: 10 },
+        { nodeId: "n2", success: true, delayMs: 20 },
+        { nodeId: "n3", success: true, delayMs: 30 },
+        { nodeId: "n4", success: true, delayMs: 40 },
+        { nodeId: "n5", success: true, delayMs: 50 },
+      ])
+      .mockResolvedValueOnce([{ nodeId: "n6", success: true, delayMs: 60 }])
+
+    const reported: string[] = []
+    const map = await testNodesLatencyBatch(
+      ["n1", "n2", "n3", "n4", "n5", "n6"],
+      (id) => reported.push(id),
+    )
+
+    expect(invokeMock).toHaveBeenCalledTimes(2)
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "ping_nodes", {
+      nodeIds: ["n1", "n2", "n3", "n4", "n5"],
+      timeoutSec: NODE_SPEED_TEST_TIMEOUT_SEC,
+    })
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "ping_nodes", {
+      nodeIds: ["n6"],
+      timeoutSec: NODE_SPEED_TEST_TIMEOUT_SEC,
+    })
+    expect(reported).toEqual(["n1", "n2", "n3", "n4", "n5", "n6"])
+    expect(map.n6).toBe(60)
+  })
 })

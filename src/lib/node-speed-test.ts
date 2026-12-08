@@ -1,6 +1,7 @@
 import { pingNodes, type NodePingResult } from "./ipc"
 
 export const NODE_SPEED_TEST_TIMEOUT_SEC = 3
+export const NODE_SPEED_TEST_BATCH_SIZE = 5
 
 function toLatencyMs(result: Pick<NodePingResult, "success" | "delayMs">): number {
   if (!result.success || typeof result.delayMs !== "number" || result.delayMs < 0) {
@@ -10,9 +11,8 @@ function toLatencyMs(result: Pick<NodePingResult, "success" | "delayMs">): numbe
 }
 
 /**
- * Measure real proxy RTT for a list of node IDs in a single `ping_nodes` batch call.
- * Calls `onResult(nodeId, ms)` for each node (`> 0` ms on success, `-1` on failure).
- * Propagates IPC rejections (e.g. when the core is connected) so the caller can alert the user.
+ * Measure node RTT in progressive batches of 5 (`NODE_SPEED_TEST_BATCH_SIZE`) so UI updates
+ * immediately after each batch instead of waiting for all nodes.
  */
 export async function testNodesLatencyBatch(
   nodeIds: string[],
@@ -22,12 +22,18 @@ export async function testNodesLatencyBatch(
   const uniqueIds = Array.from(new Set(nodeIds.map((id) => id.trim()).filter(Boolean)))
   if (uniqueIds.length === 0) return {}
 
-  const results = await pingNodes(uniqueIds, options?.timeoutSec ?? NODE_SPEED_TEST_TIMEOUT_SEC)
+  const timeoutSec = options?.timeoutSec ?? NODE_SPEED_TEST_TIMEOUT_SEC
   const map: Record<string, number> = {}
-  for (const res of results) {
-    const ms = toLatencyMs(res)
-    map[res.nodeId] = ms
-    onResult(res.nodeId, ms)
+
+  for (let i = 0; i < uniqueIds.length; i += NODE_SPEED_TEST_BATCH_SIZE) {
+    const chunk = uniqueIds.slice(i, i + NODE_SPEED_TEST_BATCH_SIZE)
+    const results = await pingNodes(chunk, timeoutSec)
+    for (const res of results) {
+      const ms = toLatencyMs(res)
+      map[res.nodeId] = ms
+      onResult(res.nodeId, ms)
+    }
   }
+
   return map
 }
