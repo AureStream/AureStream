@@ -47,6 +47,7 @@
         "desktopTemplate": "resources/main.desktop",
         "files": {
           "/usr/lib/AureStream/aurestream-tun-helper": "../target/release/aurestream-tun-helper",
+          "/usr/lib/AureStream/libXray.so": "resources/libXray.so",
           "/etc/systemd/system/aurestream-tun.socket": "../crates/aurestream-platform-tun/linux-helper/aurestream-tun.socket",
           "/etc/systemd/system/aurestream-tun.service": "../crates/aurestream-platform-tun/linux-helper/aurestream-tun.service",
           "/usr/share/polkit-1/actions/com.root.aurestream.policy": "../crates/aurestream-platform-tun/linux-helper/com.root.aurestream.policy",
@@ -59,6 +60,7 @@
         "desktopTemplate": "resources/main.desktop",
         "files": {
           "/usr/lib/AureStream/aurestream-tun-helper": "../target/release/aurestream-tun-helper",
+          "/usr/lib/AureStream/libXray.so": "resources/libXray.so",
           "/etc/systemd/system/aurestream-tun.socket": "../crates/aurestream-platform-tun/linux-helper/aurestream-tun.socket",
           "/etc/systemd/system/aurestream-tun.service": "../crates/aurestream-platform-tun/linux-helper/aurestream-tun.service",
           "/usr/share/polkit-1/actions/com.root.aurestream.policy": "../crates/aurestream-platform-tun/linux-helper/com.root.aurestream.policy",

@@ -56,10 +56,10 @@ pub fn installed_hash_marker() -> PathBuf {
     program_data_dir().join("binary.sha256")
 }
 
-/// Root-owned core used by the LocalSystem service. The service never executes
-/// a core path supplied through `StartServiceW` arguments.
+/// Root-owned `libXray.dll` loaded in-process by the LocalSystem service.
+/// The service never loads a library path supplied through `StartServiceW` arguments.
 pub fn installed_core_path() -> PathBuf {
-    program_data_dir().join("aurestream-core.exe")
+    program_data_dir().join("libXray.dll")
 }
 
 pub fn installed_core_hash_marker() -> PathBuf {
@@ -492,23 +492,26 @@ pub fn ensure_installed(
     }
     if !bundled_core.exists() {
         return Err(format!(
-            "bundled core exe does not exist: {}",
+            "bundled libXray.dll does not exist: {}",
             bundled_core.display()
         ));
     }
     let bundled_hash =
         compute_file_sha256(bundled_exe).map_err(|e| format!("compute hash failed: {}", e))?;
     let bundled_core_hash = compute_file_sha256(bundled_core)
-        .map_err(|e| format!("compute core hash failed: {}", e))?;
+        .map_err(|e| format!("compute libXray hash failed: {}", e))?;
+    let arch_wintun = match std::env::consts::ARCH {
+        "aarch64" => "wintun-aarch64-pc-windows-msvc.dll",
+        _ => "wintun-x86_64-pc-windows-msvc.dll",
+    };
+    let find_wintun = |dir: &Path| {
+        [dir.join("wintun.dll"), dir.join(arch_wintun)]
+            .into_iter()
+            .find(|p| p.is_file())
+    };
     let wintun_src = asset_dir
-        .map(|dir| dir.join("wintun.dll"))
-        .filter(|path| path.is_file())
-        .or_else(|| {
-            bundled_core
-                .parent()
-                .map(|dir| dir.join("wintun.dll"))
-                .filter(|path| path.is_file())
-        })
+        .and_then(find_wintun)
+        .or_else(|| bundled_core.parent().and_then(find_wintun))
         .ok_or_else(|| "wintun.dll is missing from the trusted asset directory".to_string())?;
 
     let dir = program_data_dir();
@@ -542,7 +545,8 @@ pub fn ensure_installed(
     copy_with_retry(bundled_core, &core_dst).map_err(|e| format!("copy core: {}", e))?;
     copy_with_retry(&wintun_src, &dir.join("wintun.dll"))
         .map_err(|e| format!("copy wintun.dll: {}", e))?;
-    if let Some(assets) = asset_dir {
+    let geo_dir = asset_dir.or_else(|| bundled_core.parent());
+    if let Some(assets) = geo_dir {
         for name in ["geoip.dat", "geosite.dat"] {
             let src = assets.join(name);
             if src.is_file() {
@@ -609,6 +613,7 @@ pub fn uninstall() -> Result<(), String> {
     let _ = std::fs::remove_file(installed_exe_path());
     let _ = std::fs::remove_file(installed_hash_marker());
     let _ = std::fs::remove_file(installed_core_path());
+    let _ = std::fs::remove_file(program_data_dir().join("aurestream-core.exe"));
     let _ = std::fs::remove_file(installed_core_hash_marker());
     for name in ["wintun.dll", "geoip.dat", "geosite.dat"] {
         let _ = std::fs::remove_file(program_data_dir().join(name));
@@ -761,7 +766,7 @@ mod tests {
         assert_eq!(installed_core_hash_marker().parent().unwrap(), base);
         assert_eq!(
             installed_core_path().file_name().unwrap(),
-            std::ffi::OsStr::new("aurestream-core.exe")
+            std::ffi::OsStr::new("libXray.dll")
         );
     }
 

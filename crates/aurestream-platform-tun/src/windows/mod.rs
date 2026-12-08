@@ -90,58 +90,9 @@ pub fn resolve_tun_service_path() -> Result<PathBuf, TunError> {
 }
 
 fn resolve_bundled_core_path() -> Result<PathBuf, TunError> {
-    if let Ok(p) = std::env::var("AURESTREAM_CORE_PATH") {
-        let path = PathBuf::from(p);
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-
-    let mut dirs = Vec::new();
-    if let Ok(service) = resolve_tun_service_path() {
-        if let Some(dir) = service.parent() {
-            dirs.push(dir.to_path_buf());
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            dirs.push(dir.to_path_buf());
-        }
-    }
-    dirs.extend([
-        PathBuf::from("src-tauri/binaries"),
-        PathBuf::from("../src-tauri/binaries"),
-        PathBuf::from("../../src-tauri/binaries"),
-    ]);
-    let target_name = match std::env::consts::ARCH {
-        "aarch64" => Some("aurestream-core-aarch64-pc-windows-msvc.exe"),
-        "x86_64" => Some("aurestream-core-x86_64-pc-windows-msvc.exe"),
-        _ => None,
-    };
-    for dir in &dirs {
-        for name in target_name.into_iter().chain(["aurestream-core.exe"]) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    for dir in dirs {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if name.starts_with("aurestream-core")
-                    && name.ends_with(".exe")
-                    && entry.path().is_file()
-                {
-                    return Ok(entry.path());
-                }
-            }
-        }
-    }
-    Err(TunError::not_installed(
-        "未找到 aurestream-core.exe，请重新下载内核后重试。",
-    ))
+    aurestream_engine::resolve_libxray_path().map_err(|e| {
+        TunError::not_installed(format!("未找到 libXray.dll，请重新下载内核后重试: {e}"))
+    })
 }
 
 fn resolve_asset_dir_for_core(core: &Path) -> Option<PathBuf> {
@@ -208,12 +159,12 @@ fn ensure_installed_with_core(
 
 pub fn start_tun(
     config_path: &Path,
-    core_path: &Path,
+    libxray_path: &Path,
     dns_hijack: &str,
     asset_dir: Option<&Path>,
 ) -> Result<(), TunError> {
     // Ensure service present (may prompt UAC once).
-    let state = ensure_installed_with_core(core_path, asset_dir)?;
+    let state = ensure_installed_with_core(libxray_path, asset_dir)?;
     if matches!(state, TunServiceState::NotInstalled) {
         return Err(not_installed_error());
     }
@@ -275,18 +226,22 @@ pub fn start_tun(
         dns_hijack.trim()
     };
 
-    // Record main app path for orphan cleanup (sidecar sits next to AureStream.exe).
-    if let Some(app_exe) = core_path
-        .parent()
-        .map(|d| d.join("AureStream.exe"))
+    // Record main app path for orphan cleanup.
+    if let Some(app_exe) = std::env::current_exe()
+        .ok()
         .filter(|p| p.is_file())
         .or_else(|| {
-            core_path
+            libxray_path
+                .parent()
+                .map(|d| d.join("AureStream.exe"))
+                .filter(|p| p.is_file())
+        })
+        .or_else(|| {
+            libxray_path
                 .parent()
                 .map(|d| d.join("aurestream.exe"))
                 .filter(|p| p.is_file())
         })
-        .or_else(|| std::env::current_exe().ok().filter(|p| p.is_file()))
     {
         scm::write_app_exe_marker(&app_exe);
     }

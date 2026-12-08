@@ -96,36 +96,38 @@ pub fn ensure_installed() -> Result<TunServiceState, TunError> {
     }
 }
 
-/// Start TUN capture: elevated core + DNS hijack after readiness.
+/// Start TUN capture: elevated in-process `libXray` + DNS hijack after readiness.
 ///
-/// Caller must NOT also spawn a user-space core (`Engine::start`). After Ok,
+/// Caller must NOT also start a user-space core (`Engine::start`). After Ok,
 /// mixed/API ports should accept connections.
 ///
+/// `libxray_path`: path to `libXray.{dylib,so,dll}` (used on Windows for
+/// staging into ProgramData; Linux/macOS helpers resolve trusted copies).
 /// `dns_hijack`: OS DNS override target (default `1.1.1.1`). Do not use the
 /// TUN gateway IP — host DNS to `198.18.0.1:53` is refused.
 /// `asset_dir`: geo assets (and on Windows, optionally `wintun.dll`).
 pub fn start_tun(
     config_path: &Path,
-    core_path: &Path,
+    libxray_path: &Path,
     dns_hijack: Option<&str>,
     asset_dir: Option<&Path>,
 ) -> Result<(), TunError> {
     let dns = dns_hijack.unwrap_or("1.1.1.1");
     #[cfg(target_os = "linux")]
     {
-        return linux::start_tun(config_path, core_path, dns, asset_dir);
+        return linux::start_tun(config_path, libxray_path, dns, asset_dir);
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::start_tun(config_path, core_path, dns, asset_dir);
+        return windows::start_tun(config_path, libxray_path, dns, asset_dir);
     }
     #[cfg(target_os = "macos")]
     {
-        return macos::start_tun(config_path, core_path, dns, asset_dir);
+        return macos::start_tun(config_path, libxray_path, dns, asset_dir);
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = (config_path, core_path, dns, asset_dir);
+        let _ = (config_path, libxray_path, dns, asset_dir);
         Err(not_installed_error())
     }
 }
@@ -134,10 +136,10 @@ pub fn start_tun(
 #[cfg(target_os = "windows")]
 pub fn windows_scm_ensure_installed(
     bundled: &Path,
-    core: &Path,
+    libxray: &Path,
     assets: Option<&Path>,
 ) -> Result<(), String> {
-    windows::scm::ensure_installed(bundled, core, assets)
+    windows::scm::ensure_installed(bundled, libxray, assets)
 }
 
 #[cfg(target_os = "windows")]

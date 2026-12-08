@@ -41,14 +41,11 @@ pub fn ensure_installed() -> Result<TunServiceState, TunError> {
 
 pub fn start_tun(
     config_path: &Path,
-    core_path: &Path,
+    libxray_path: &Path,
     dns_hijack: &str,
     asset_dir: Option<&Path>,
 ) -> Result<(), TunError> {
-    let _ = core_path; // helper derives aurestream-core from caller SecCode
-    if let Some(assets) = asset_dir {
-        stage_geo_next_to_core(core_path, assets);
-    }
+    let _ = (libxray_path, asset_dir); // helper derives libXray.dylib + resources from caller SecCode
 
     ensure_installed()?;
 
@@ -161,19 +158,6 @@ pub fn stop_tun() -> Result<(), TunError> {
 /// Remove SMJobBless helper from `/Library/PrivilegedHelperTools` (may prompt admin).
 pub fn uninstall_helper() -> Result<(), String> {
     privilege::uninstall_privileged_helper()
-}
-
-fn stage_geo_next_to_core(core: &Path, assets: &Path) {
-    let Some(dir) = core.parent() else {
-        return;
-    };
-    for name in ["geoip.dat", "geosite.dat"] {
-        let src = assets.join(name);
-        let dst = dir.join(name);
-        if src.is_file() && !dst.is_file() {
-            let _ = std::fs::copy(&src, &dst);
-        }
-    }
 }
 
 fn core_log_path() -> String {

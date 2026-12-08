@@ -11,15 +11,15 @@ use super::{not_installed_error, TunError, TunServiceState};
 use std::path::{Path, PathBuf};
 
 pub const HELPER_PATH: &str = "/usr/lib/AureStream/aurestream-tun-helper";
-const TRUSTED_CORE_PATHS: [&str; 2] = [
-    "/usr/lib/AureStream/aurestream-core",
-    "/usr/bin/aurestream-core",
+const TRUSTED_LIBXRAY_PATHS: [&str; 2] = [
+    "/usr/lib/AureStream/libXray.so",
+    "/usr/lib/AureStream/resources/libXray.so",
 ];
 const SOCKET_UNIT: &str = "/etc/systemd/system/aurestream-tun.socket";
 
 pub fn probe() -> TunServiceState {
     if !helper_path().is_file()
-        || !TRUSTED_CORE_PATHS
+        || !TRUSTED_LIBXRAY_PATHS
             .iter()
             .any(|path| Path::new(path).is_file())
     {
@@ -49,7 +49,7 @@ fn control_plane_installed() -> bool {
 
 pub fn start_tun(
     config_path: &Path,
-    _core_path: &Path,
+    _libxray_path: &Path,
     dns_hijack: &str,
     _asset_dir: Option<&Path>,
 ) -> Result<(), TunError> {
