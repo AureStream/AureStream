@@ -1,25 +1,29 @@
-//! AureStream engine: trait, state machine, Xray dialect + sidecar.
+//! AureStream engine: trait, state machine, in-process `libXray` FFI, config assembly, and metrics.
 
+mod libxray;
+mod metrics;
+mod node;
 mod state;
 mod xray;
 
-pub use state::{EngineState, StateMachine};
-pub use xray::{
-    resolve_asset_dir, resolve_sidecar_path, BuildOptions, SharedXrayEngine, XrayEngine, XrayPolicy,
+pub use libxray::{
+    libxray_filename, resolve_asset_dir, resolve_libxray_path, shared_libxray, LibXray,
+    PingBatchItem, PingBatchResult,
 };
+pub use metrics::{query_metrics_stats, query_metrics_stats_for_tag};
+pub use node::ParsedNode;
+pub use state::{EngineState, StateMachine};
+pub use xray::{build_xray_config, write_xray_config, BuildOptions, SharedXrayEngine, XrayEngine};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use aurestream_config::ProxyNode;
+use serde_json::Value;
 use tokio::sync::broadcast;
 
 /// Stable identifier for an installed proxy kernel implementation.
-///
-/// This is a newtype rather than an enum so adding another kernel does not
-/// require downstream exhaustive matches to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KernelId(&'static str);
 
@@ -50,7 +54,7 @@ pub struct KernelLaunchSpec {
     pub asset_dir: Option<PathBuf>,
 }
 
-/// Details captured when an engine-owned process exits without an explicit stop.
+/// Details captured when an engine-owned kernel exits without an explicit stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineExitEvent {
     pub generation: u64,
@@ -65,7 +69,7 @@ pub struct TrafficStats {
     pub download: u64,
 }
 
-/// Errors from config dialect, spawn, or illegal state transitions.
+/// Errors from config dialect, FFI/IO, or illegal state transitions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineError {
     kind: EngineErrorKind,
@@ -122,41 +126,43 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-/// Proxy kernel abstraction. MVP: [`XrayEngine`]. Future kernels implement
-/// this boundary and are selected by the application factory.
+/// Proxy kernel abstraction.
 #[async_trait]
 pub trait Engine: Send + Sync {
     /// Config filename used in the app data directory. This must not perform IO.
     fn config_filename(&self) -> &'static str;
 
-    /// Resolve the executable, assets and config filename for external launch.
+    /// Resolve the library, assets and config filename for external launch.
     fn launch_spec(&self) -> Result<KernelLaunchSpec, EngineError>;
 
     fn build_config(
         &self,
         path: &Path,
-        node: &ProxyNode,
+        node: &ParsedNode,
         socks_port: u16,
-        api_port: u16,
+        metrics_port: u16,
     ) -> Result<(), EngineError> {
-        self.build_config_with_options(path, node, BuildOptions::system_proxy(socks_port, api_port))
+        self.build_config_with_options(
+            path,
+            node,
+            BuildOptions::system_proxy(socks_port, metrics_port),
+        )
     }
 
     fn build_config_with_options(
         &self,
         path: &Path,
-        node: &ProxyNode,
+        node: &ParsedNode,
         opts: BuildOptions,
     ) -> Result<(), EngineError>;
 
-    /// Build with an optional validated policy. Other kernels retain their existing
-    /// options implementation unless they explicitly support this policy.
-    fn build_config_with_policy(
+    /// Build with an optional Worker Xray JSON template.
+    fn build_config_with_template(
         &self,
         path: &Path,
-        node: &ProxyNode,
+        node: &ParsedNode,
         opts: BuildOptions,
-        _policy: Option<&XrayPolicy>,
+        _remote_template: Option<&Value>,
     ) -> Result<(), EngineError> {
         self.build_config_with_options(path, node, opts)
     }
@@ -166,8 +172,10 @@ pub trait Engine: Send + Sync {
     async fn stop(&self) -> Result<(), EngineError>;
 
     /// Return cumulative counters for one proxy outbound in the current session.
-    async fn query_outbound_traffic(&self, outbound_tag: &str)
-        -> Result<TrafficStats, EngineError>;
+    async fn query_outbound_traffic(
+        &self,
+        outbound_tag: &str,
+    ) -> Result<TrafficStats, EngineError>;
 
     fn state(&self) -> EngineState;
 
@@ -175,7 +183,7 @@ pub trait Engine: Send + Sync {
     fn subscribe_exit_events(&self) -> broadcast::Receiver<EngineExitEvent>;
 
     /// Begin an externally-owned start (for example an elevated TUN helper).
-    fn begin_external_start(&self, socks_port: u16, api_port: u16) -> Result<(), EngineError>;
+    fn begin_external_start(&self, socks_port: u16, metrics_port: u16) -> Result<(), EngineError>;
 
     /// Mark an externally-owned kernel ready.
     fn finish_external_start(&self) -> Result<(), EngineError>;

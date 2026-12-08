@@ -2,16 +2,17 @@
 name = "aurestream-engine"
 version = "0.1.0"
 edition = "2021"
-description = "Engine trait, state machine, and Xray sidecar runner for AureStream MVP"
+description = "Engine trait, state machine, and in-process libXray FFI runner for AureStream"
 
 [dependencies]
-aurestream-config = { path = "../aurestream-config" }
 async-trait = "0.1"
-serde_json = "1"
-serde = { version = "1", features = ["derive"] }
-log = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "time", "net", "io-util", "sync"] }
+libloading = "0.8"
+log = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
 
 [dev-dependencies]
 tempfile = "3"

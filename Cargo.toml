@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "crates/aurestream-api-client",
-    "crates/aurestream-config",
     "crates/aurestream-engine",
     "crates/aurestream-platform-proxy",
     "crates/aurestream-platform-tun",
