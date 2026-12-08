@@ -115,6 +115,8 @@ pub struct EngineAppState {
     traffic: Mutex<TrafficAccounting>,
     /// Last payload emitted on `engine-state` (source of truth for `engine_get_state`).
     last_emitted: Mutex<EngineStatePayload>,
+    /// Last remote Xray JSON template fetched in this session (reused on hot mode/node switches).
+    last_remote_template: Mutex<Option<Value>>,
     /// Single-flight gate for start/stop/select-restart orchestration.
     gate: AsyncMutex<()>,
     prefs_path: PathBuf,
@@ -176,6 +178,7 @@ impl EngineAppState {
             session_id: Mutex::new(None),
             traffic: Mutex::new(TrafficAccounting::default()),
             last_emitted: Mutex::new(initial),
+            last_remote_template: Mutex::new(None),
             gate: AsyncMutex::new(()),
             prefs_path,
             runtime_session_path,
@@ -1019,6 +1022,7 @@ async fn connect_pipeline(
     mode: CaptureMode,
     smart_routing: bool,
 ) -> Result<(), String> {
+    let was_running = matches!(engine_state.engine.state(), EngineState::Running);
     let has_previous_runtime = engine_state.cleanup_mode() != CaptureMode::Off
         || !matches!(engine_state.engine.state(), EngineState::Idle);
     if has_previous_runtime {
@@ -1034,27 +1038,49 @@ async fn connect_pipeline(
     }
     emit_from(app, engine_state, EngineState::Starting);
 
-    let client = api_client();
-    let (subs_res, policy_res) = tokio::join!(
-        fetch_and_parse_subs(auth, subs, Some(app)),
-        fetch_remote_policy(&client, auth),
-    );
-
-    let snapshot = match subs_res {
-        Ok(snap) => snap,
-        Err(err) => {
-            let reason = err.code;
-            fail_cleanup(app, engine_state, reason.clone()).await;
-            return Err(reason);
-        }
+    // Hot switch (mode / node / routing toggle while already connected): reuse
+    // in-memory nodes and remote template to avoid a full network round-trip.
+    let cached_snap = if was_running {
+        subs.snapshot().ok().filter(|s| !s.nodes.is_empty())
+    } else {
+        None
     };
 
-    let remote_template = match policy_res {
-        Ok(tpl) => tpl,
-        Err(err) => {
-            log::warn!("remote xray policy fetch failed (using built-in fallback): {err}");
-            None
+    let (snapshot, remote_template) = if let Some(snap) = cached_snap {
+        let tpl = engine_state
+            .last_remote_template
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        log::info!("engine_start hot switch: reusing {} in-memory nodes", snap.nodes.len());
+        (snap, tpl)
+    } else {
+        let client = api_client();
+        let (subs_res, policy_res) = tokio::join!(
+            fetch_and_parse_subs(auth, subs, Some(app)),
+            fetch_remote_policy(&client, auth),
+        );
+
+        let snap = match subs_res {
+            Ok(snap) => snap,
+            Err(err) => {
+                let reason = err.code;
+                fail_cleanup(app, engine_state, reason.clone()).await;
+                return Err(reason);
+            }
+        };
+
+        let tpl = match policy_res {
+            Ok(tpl) => tpl,
+            Err(err) => {
+                log::warn!("remote xray policy fetch failed (using built-in fallback): {err}");
+                None
+            }
+        };
+        if let Ok(mut g) = engine_state.last_remote_template.lock() {
+            *g = tpl.clone();
         }
+        (snap, tpl)
     };
 
     let remembered_id = engine_state.selected_node_id();
@@ -1364,6 +1390,7 @@ mod tests {
                 selected_node_id: None,
                 capture_mode: "off".into(),
             }),
+            last_remote_template: Mutex::new(None),
             gate: AsyncMutex::new(()),
             prefs_path: dir.join(PREFS_FILE),
             runtime_session_path: dir.join(RUNTIME_SESSION_FILE),
