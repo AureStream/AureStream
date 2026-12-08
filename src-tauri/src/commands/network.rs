@@ -1,18 +1,20 @@
-//! Node latency probe IPC via `libXray`'s `pingBatch`.
+//! Node latency probe IPC via concurrent TCP connect (works while connected or idle).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use aurestream_engine::{ParsedNode, PingBatchItem};
 use serde::Serialize;
-use serde_json::{json, Value};
 use tauri::State;
+use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
-use crate::commands::subs::load_shared_libxray;
 use crate::state::SubsState;
 
-const PING_URL: &str = "https://www.gstatic.com/generate_204";
-const DEFAULT_PING_TIMEOUT_SEC: u32 = 5;
+const DEFAULT_PING_TIMEOUT_SEC: u32 = 3;
 const MAX_PING_TIMEOUT_SEC: u32 = 30;
+const MAX_CONCURRENT_PROBES: usize = 16;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -30,21 +32,25 @@ fn normalize_timeout_sec(timeout_sec: Option<u32>) -> u32 {
         .clamp(1, MAX_PING_TIMEOUT_SEC)
 }
 
-fn build_ping_item(node: &ParsedNode) -> PingBatchItem {
-    let mut outbound = node.outbound_json.clone();
-    if let Some(obj) = outbound.as_object_mut() {
-        obj.insert("tag".into(), Value::String("proxy".into()));
+async fn probe_tcp(host: &str, port: u16, limit: Duration) -> Result<i64, String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Err("empty_host".into());
     }
-    PingBatchItem {
-        xray_json: json!({ "outbounds": [outbound] }).to_string(),
-        outbound_tag: "proxy".to_string(),
+    if port == 0 {
+        return Err("invalid_port".into());
+    }
+    let start = Instant::now();
+    match timeout(limit, TcpStream::connect((host, port))).await {
+        Ok(Ok(_stream)) => Ok((start.elapsed().as_millis() as i64).max(1)),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("timeout".into()),
     }
 }
 
-/// Measure real proxy RTT for the requested node IDs using `libXray::ping_batch`.
+/// Measure TCP connect RTT for the requested node IDs concurrently.
 ///
-/// Rejects cleanly if an in-process Xray core is currently running (system-proxy mode),
-/// because `libXray`'s `pingBatch` cannot run concurrently with `coreServer`.
+/// Works regardless of whether system proxy or TUN is active.
 #[tauri::command]
 pub async fn ping_nodes(
     subs: State<'_, SubsState>,
@@ -55,64 +61,60 @@ pub async fn ping_nodes(
         return Ok(Vec::new());
     }
 
-    let libxray = load_shared_libxray()?;
-    let lib_for_state = Arc::clone(&libxray);
-    let core_running = tokio::task::spawn_blocking(move || {
-        lib_for_state.get_xray_state().unwrap_or(false)
-    })
-    .await
-    .map_err(|e| format!("ping state check panicked: {e}"))?;
-    if core_running {
-        return Err("请先断开连接后再测速".into());
-    }
-
     let snap = subs.snapshot()?;
-    let mut items: Vec<PingBatchItem> = Vec::new();
-    let mut index_map: Vec<Option<usize>> = Vec::with_capacity(node_ids.len());
+    let limit = Duration::from_secs(u64::from(normalize_timeout_sec(timeout_sec)));
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES));
 
-    for id in &node_ids {
-        if let Some(node) = snap.nodes.iter().find(|n| &n.id == id) {
-            let idx = items.len();
-            items.push(build_ping_item(node));
-            index_map.push(Some(idx));
-        } else {
-            index_map.push(None);
-        }
-    }
+    let mut out: Vec<Option<NodePingResult>> = vec![None; node_ids.len()];
+    let mut set: JoinSet<(usize, NodePingResult)> = JoinSet::new();
 
-    let timeout = normalize_timeout_sec(timeout_sec);
-    let batch_results = if items.is_empty() {
-        Vec::new()
-    } else {
-        tokio::task::spawn_blocking(move || libxray.ping_batch(&items, timeout, PING_URL))
-            .await
-            .map_err(|e| format!("ping_batch task panicked: {e}"))?
-            .map_err(|e| e.to_string())?
-    };
-
-    let mut out = Vec::with_capacity(node_ids.len());
-    for (node_id, slot) in node_ids.into_iter().zip(index_map) {
-        match slot.and_then(|idx| batch_results.get(idx)) {
-            Some(res) => out.push(NodePingResult {
-                node_id,
-                success: res.success,
-                delay_ms: res.delay_ms,
-                error: res.error.clone(),
-            }),
-            None => out.push(NodePingResult {
+    for (idx, node_id) in node_ids.into_iter().enumerate() {
+        let Some(node) = snap.nodes.iter().find(|n| n.id == node_id) else {
+            out[idx] = Some(NodePingResult {
                 node_id,
                 success: false,
                 delay_ms: -1,
                 error: Some("node_not_found".into()),
-            }),
+            });
+            continue;
+        };
+
+        let host = node.server.clone();
+        let port = node.port;
+        let sem = Arc::clone(&sem);
+        set.spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            let res = match probe_tcp(&host, port, limit).await {
+                Ok(delay_ms) => NodePingResult {
+                    node_id,
+                    success: true,
+                    delay_ms,
+                    error: None,
+                },
+                Err(err) => NodePingResult {
+                    node_id,
+                    success: false,
+                    delay_ms: -1,
+                    error: Some(err),
+                },
+            };
+            (idx, res)
+        });
+    }
+
+    while let Some(joined) = set.join_next().await {
+        if let Ok((idx, res)) = joined {
+            out[idx] = Some(res);
         }
     }
-    Ok(out)
+
+    Ok(out.into_iter().flatten().collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
 
     #[test]
     fn timeout_defaults_and_clamps() {
@@ -124,18 +126,29 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_ping_item_forces_proxy_tag() {
-        let node = ParsedNode::from_outbound(json!({
-            "tag": "HK-01",
-            "protocol": "vless",
-            "settings": { "vnext": [{ "address": "hk.example.com", "port": 443 }] }
-        }))
-        .unwrap();
-        let item = build_ping_item(&node);
-        assert_eq!(item.outbound_tag, "proxy");
-        let parsed: Value = serde_json::from_str(&item.xray_json).unwrap();
-        assert_eq!(parsed["outbounds"][0]["tag"], "proxy");
-        assert_eq!(parsed["outbounds"][0]["protocol"], "vless");
+    #[tokio::test]
+    async fn probe_tcp_measures_reachable_listener_and_rejects_invalid() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+
+        let rtt = probe_tcp("127.0.0.1", port, Duration::from_secs(2))
+            .await
+            .expect("reachable");
+        assert!(rtt >= 1);
+        let _ = accept.await;
+
+        assert_eq!(
+            probe_tcp("", 443, Duration::from_secs(1)).await.unwrap_err(),
+            "empty_host"
+        );
+        assert_eq!(
+            probe_tcp("127.0.0.1", 0, Duration::from_secs(1))
+                .await
+                .unwrap_err(),
+            "invalid_port"
+        );
     }
 }

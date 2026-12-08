@@ -1,6 +1,6 @@
 import { pingNodes, type NodePingResult } from "./ipc"
 
-export const NODE_SPEED_TEST_TIMEOUT_SEC = 5
+export const NODE_SPEED_TEST_TIMEOUT_SEC = 3
 
 function toLatencyMs(result: Pick<NodePingResult, "success" | "delayMs">): number {
   if (!result.success || typeof result.delayMs !== "number" || result.delayMs < 0) {
