@@ -123,7 +123,7 @@ pub struct EngineAppState {
     runtime_session_path: PathBuf,
     config_path: PathBuf,
     socks_port: u16,
-    metrics_port: u16,
+    metrics_port: std::sync::atomic::AtomicU16,
 }
 
 /// Directory holding bundled `geoip.dat` / `geosite.dat` for this install.
@@ -184,8 +184,22 @@ impl EngineAppState {
             runtime_session_path,
             config_path,
             socks_port: DEFAULT_SOCKS_PORT,
-            metrics_port: DEFAULT_METRICS_PORT,
+            metrics_port: std::sync::atomic::AtomicU16::new(DEFAULT_METRICS_PORT),
         })
+    }
+
+    pub fn metrics_port(&self) -> u16 {
+        self.metrics_port.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn allocate_metrics_port(&self) -> u16 {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .map(|addr| addr.port())
+            .unwrap_or(DEFAULT_METRICS_PORT);
+        self.metrics_port
+            .store(port, std::sync::atomic::Ordering::Relaxed);
+        port
     }
 
     pub fn prefs(&self) -> Prefs {
@@ -552,7 +566,7 @@ async fn collect_current_traffic(engine_state: &EngineAppState) -> Result<(), St
         return Ok(());
     };
 
-    let current = query_metrics_stats(engine_state.metrics_port)
+    let current = query_metrics_stats(engine_state.metrics_port())
         .await
         .map_err(|e| e.to_string())?;
     let mut traffic = engine_state
@@ -738,13 +752,22 @@ async fn cleanup_runtime(app: &AppHandle, engine_state: &EngineAppState) -> Resu
     let mut errors = Vec::new();
 
     if matches!(engine_state.engine.state(), EngineState::Running) {
-        if let Err(error) = flush_traffic_usage(app, engine_state, true).await {
-            log::warn!("final traffic report failed: {error}");
+        if let Err(error) = collect_current_traffic(engine_state).await {
+            log::warn!("final traffic collect failed: {error}");
         }
-    } else if let Err(error) = flush_traffic_usage(app, engine_state, false).await {
-        log::warn!("pending traffic report failed: {error}");
+        emit_local_traffic(app, engine_state);
     }
     engine_state.finish_traffic_session();
+    // Flush pending usage to Worker in the background so mode switch / disconnect
+    // never blocks 1-2s on an HTTP round-trip.
+    let report_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(engine) = report_app.try_state::<EngineAppState>() {
+            if let Err(error) = flush_traffic_usage(&report_app, &engine, false).await {
+                log::warn!("background traffic report failed: {error}");
+            }
+        }
+    });
 
     if let Err(e) = clear_system_proxy() {
         errors.push(format!("clear_system_proxy: {e}"));
@@ -922,11 +945,12 @@ fn tun_runtime_is_missing() -> bool {
 fn build_options_for(
     mode: CaptureMode,
     engine_state: &EngineAppState,
+    metrics_port: u16,
     smart_routing: bool,
 ) -> BuildOptions {
     let mut opts = match mode {
-        CaptureMode::Tun => BuildOptions::tun(engine_state.socks_port, engine_state.metrics_port),
-        _ => BuildOptions::system_proxy(engine_state.socks_port, engine_state.metrics_port),
+        CaptureMode::Tun => BuildOptions::tun(engine_state.socks_port, metrics_port),
+        _ => BuildOptions::system_proxy(engine_state.socks_port, metrics_port),
     };
     opts.smart_routing = smart_routing;
     opts
@@ -939,7 +963,8 @@ async fn start_steps(
     smart_routing: bool,
     remote_template: Option<&Value>,
 ) -> Result<(), String> {
-    let opts = build_options_for(mode, engine_state, smart_routing);
+    let metrics_port = engine_state.allocate_metrics_port();
+    let opts = build_options_for(mode, engine_state, metrics_port, smart_routing);
     engine_state
         .engine
         .build_config_with_template(&engine_state.config_path, node, opts, remote_template)
@@ -980,7 +1005,7 @@ async fn start_steps(
             engine_state.arm_runtime_cleanup()?;
             engine_state
                 .engine
-                .begin_external_start(engine_state.socks_port, engine_state.metrics_port)
+                .begin_external_start(engine_state.socks_port, metrics_port)
                 .map_err(|e| e.to_string())?;
 
             let dns_hijack = Some("1.1.1.1");
@@ -1025,6 +1050,18 @@ async fn connect_pipeline(
     let was_running = matches!(engine_state.engine.state(), EngineState::Running);
     let has_previous_runtime = engine_state.cleanup_mode() != CaptureMode::Off
         || !matches!(engine_state.engine.state(), EngineState::Idle);
+    // Emit Starting immediately so desktop UI & tray react before teardown begins.
+    emit_engine_state(
+        app,
+        engine_state,
+        &EngineStatePayload {
+            state: "starting".into(),
+            reason: None,
+            selected_node: engine_state.selected_node(),
+            selected_node_id: engine_state.selected_node_id(),
+            capture_mode: mode.as_str().into(),
+        },
+    );
     if has_previous_runtime {
         if let Err(reason) = cleanup_runtime(app, engine_state).await {
             emit_failed(app, engine_state, reason.clone());
@@ -1036,7 +1073,6 @@ async fn connect_pipeline(
         emit_failed(app, engine_state, reason.clone());
         return Err(reason);
     }
-    emit_from(app, engine_state, EngineState::Starting);
 
     // Hot switch (mode / node / routing toggle while already connected): reuse
     // in-memory nodes and remote template to avoid a full network round-trip.
@@ -1396,7 +1432,7 @@ mod tests {
             runtime_session_path: dir.join(RUNTIME_SESSION_FILE),
             config_path: dir.join("xray-config.json"),
             socks_port: DEFAULT_SOCKS_PORT,
-            metrics_port: DEFAULT_METRICS_PORT,
+            metrics_port: std::sync::atomic::AtomicU16::new(DEFAULT_METRICS_PORT),
         }
     }
 

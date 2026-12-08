@@ -14,6 +14,7 @@ fn metrics_client() -> Result<&'static reqwest::Client, EngineError> {
     let res = CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .no_proxy()
+            .pool_max_idle_per_host(0)
             .timeout(METRICS_TIMEOUT)
             .build()
             .map_err(|e| format!("build metrics HTTP client: {e}"))
