@@ -1,7 +1,5 @@
-import { ChevronLeft, Minus } from "lucide-react"
-import { isTauri } from "@tauri-apps/api/core"
-import { getCurrentWindow } from "@tauri-apps/api/window"
-import { type CSSProperties, type ReactNode } from "react"
+import { ChevronLeft } from "lucide-react"
+import { useEffect, type CSSProperties, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
 
 interface MobileTopBarProps {
@@ -15,17 +13,30 @@ interface MobileTopBarProps {
 export const topBarIconBtnClass = cn(
   "flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl",
   "text-[#8b93a0] transition-colors hover:bg-[#f1f2f4] hover:text-[#1a1d21]",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--auth-accent)]/40",
   "dark:text-muted-foreground dark:hover:bg-muted dark:hover:text-foreground",
 )
 
 const noDragStyle = { WebkitAppRegion: "no-drag" } as CSSProperties
 
 /**
- * Reusable mobile top status bar.
- * - Home: pass `right` (Profile), no back/title.
+ * Reusable top navigation bar.
+ * - Home: pass `left` (Settings) and `right` (Profile), no back/title.
  * - Secondary: pass `onBack` (+ centered `title` + optional `right`).
  */
 export default function MobileTopBar({ onBack, title, left, right }: MobileTopBarProps) {
+  useEffect(() => {
+    if (!onBack) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return
+      const target = event.target as HTMLElement | null
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return
+      onBack()
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [onBack])
+
   return (
     <div className="sticky top-0 z-20 flex h-12 shrink-0 items-center bg-transparent px-2">
       <div
@@ -38,6 +49,7 @@ export default function MobileTopBar({ onBack, title, left, right }: MobileTopBa
             onClick={onBack}
             className={topBarIconBtnClass}
             aria-label="返回"
+            title="返回"
           >
             <ChevronLeft className="size-5" />
           </button>
@@ -56,21 +68,6 @@ export default function MobileTopBar({ onBack, title, left, right }: MobileTopBa
         className="relative z-30 flex flex-1 items-center justify-end gap-1"
         style={noDragStyle}
       >
-        {isTauri() ? (
-          <button
-            type="button"
-            className={topBarIconBtnClass}
-            onClick={() => {
-              void getCurrentWindow().hide().catch((error) => {
-                console.error("收起到托盘失败", error)
-              })
-            }}
-            aria-label="收起到系统托盘"
-            title="收起到系统托盘"
-          >
-            <Minus className="size-5" />
-          </button>
-        ) : null}
         {right}
       </div>
     </div>

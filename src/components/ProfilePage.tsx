@@ -7,7 +7,7 @@ import { useAuth } from "@/contexts/AuthContext"
 import { useEngine } from "@/contexts/EngineContext"
 import { useSubs } from "@/contexts/SubsContext"
 import { useUpdateOptional } from "@/components/ForceUpdateGate"
-import MobileTopBar, { topBarIconBtnClass } from "@/components/MobileTopBar"
+import MobileTopBar from "@/components/MobileTopBar"
 import { APP_VERSION, formatAppVersionLabel } from "@/lib/app-version"
 import { cn } from "@/lib/utils"
 
@@ -34,19 +34,6 @@ function getDaysRemaining(ts: number): { text: string; urgent: boolean } | null 
 }
 
 const Icons = {
-  Refresh: ({ spinning }: { spinning?: boolean }) => (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      className={cn("transition-transform duration-700", spinning && "animate-spin")}
-    >
-      <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2" />
-    </svg>
-  ),
   LogOut: () => (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
@@ -157,24 +144,9 @@ export default function ProfilePage() {
 
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#fafbfc] animate-fade-in dark:bg-background">
-      <MobileTopBar
-        onBack={() => navigate("/")}
-        title="个人中心"
-        right={
-          <button
-            type="button"
-            onClick={() => void handleManualSync()}
-            disabled={isSyncBusy}
-            className={topBarIconBtnClass}
-            aria-label="同步订阅"
-            title="同步订阅"
-          >
-            <Icons.Refresh spinning={isSyncBusy} />
-          </button>
-        }
-      />
+      <MobileTopBar onBack={() => navigate("/")} title="个人中心" />
 
-      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-5 pb-5 pt-1">
+      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-5 pb-9 pt-1">
         <div className="flex flex-col gap-3.5">
           {/* User Account Header Card */}
           <section className="flex items-center gap-3.5 rounded-[1.25rem] border border-[#eceef1] bg-white p-4 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
@@ -312,9 +284,21 @@ export default function ProfilePage() {
                   </span>
                   <span className="text-[13px] font-medium">订阅套餐</span>
                 </div>
-                <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground truncate max-w-[50%]">
-                  {sub?.name || "未绑定"}
-                </span>
+                <div className="flex items-center gap-2 min-w-0 justify-end">
+                  <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground truncate">
+                    {sub?.name || "未绑定"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleManualSync()}
+                    disabled={isSyncBusy}
+                    aria-label="同步订阅"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 text-[11px] font-medium text-[var(--auth-accent)] transition-all hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--auth-accent)]/40 active:scale-95 disabled:opacity-60 dark:bg-card"
+                  >
+                    <RefreshCw className={cn("size-3", isSyncBusy && "animate-spin")} />
+                    <span>{isSyncBusy ? "同步中…" : "同步订阅"}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between py-2.5">
@@ -373,7 +357,7 @@ export default function ProfilePage() {
         </div>
 
         {/* Bottom Single Logout Button */}
-        <div className="mx-auto mt-4 w-full max-w-[340px] pt-1">
+        <div className="mx-auto mt-5 w-full max-w-[340px] pb-2 pt-1">
           <button
             type="button"
             onClick={() => void handleLogout()}

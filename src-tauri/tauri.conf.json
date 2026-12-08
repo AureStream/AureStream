@@ -21,6 +21,10 @@
         "maxWidth": 375,
         "maxHeight": 667,
         "resizable": false,
+        "maximizable": false,
+        "minimizable": true,
+        "closable": true,
+        "decorations": true,
         "visible": false
       }
     ],
