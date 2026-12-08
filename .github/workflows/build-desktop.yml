@@ -127,6 +127,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -141,10 +146,8 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --no-frozen-lockfile
 
-      - name: Download Xray sidecar and geo databases
-        env:
-          AURESTREAM_RUST_TARGET: ${{ matrix.rust_target }}
-        run: pnpm download-binaries
+      - name: Build libXray and download geo databases
+        run: pnpm build-libxray
 
       - name: Build Windows tun-service sidecar
         if: runner.os == 'Windows'
@@ -195,25 +198,31 @@ jobs:
           mkdir -p target/release
           cp "src-tauri/target/${{ matrix.rust_target }}/release/aurestream-tun-helper" target/release/aurestream-tun-helper
 
-      - name: Verify staged sidecar for matrix target
+      - name: Verify staged libXray and assets for matrix target
         shell: bash
         run: |
           set -euo pipefail
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            bin="src-tauri/binaries/aurestream-core-${{ matrix.rust_target }}.exe"
+            lib="src-tauri/resources/libXray.dll"
             tun="src-tauri/binaries/tun-service-${{ matrix.rust_target }}.exe"
-            test -f "$bin"
+            test -f "$lib"
             test -f "$tun"
             # wintun.dll required for Xray TUN on Windows
             test -f src-tauri/resources/wintun.dll || test -f src-tauri/binaries/wintun.dll
-            ls -la "$bin" "$tun" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+            ls -la "$lib" "$tun" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
             ls -la src-tauri/resources/wintun.dll src-tauri/binaries/wintun.dll 2>/dev/null || true
-          else
-            bin="src-tauri/binaries/aurestream-core-${{ matrix.rust_target }}"
-            test -f "$bin"
+          elif [[ "${{ runner.os }}" == "macOS" ]]; then
+            lib="src-tauri/resources/libXray.dylib"
+            test -f "$lib"
             test -f src-tauri/resources/geoip.dat
             test -f src-tauri/resources/geosite.dat
-            ls -la "$bin" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+            ls -la "$lib" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+          else
+            lib="src-tauri/resources/libXray.so"
+            test -f "$lib"
+            test -f src-tauri/resources/geoip.dat
+            test -f src-tauri/resources/geosite.dat
+            ls -la "$lib" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
           fi
 
       - name: Check and test frontend + workspace crates

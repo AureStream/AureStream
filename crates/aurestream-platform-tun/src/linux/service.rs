@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 const HELPER_DIR: &str = "/usr/lib/AureStream";
 const TRUSTED_LIBXRAY: &str = "/usr/lib/AureStream/libXray.so";
 const TRUSTED_LIBXRAY_RESOURCES: &str = "/usr/lib/AureStream/resources/libXray.so";
+const TRUSTED_LIBXRAY_RESOURCES_NESTED: &str = "/usr/lib/AureStream/resources/resources/libXray.so";
+const TRUSTED_ASSETS_NESTED: &str = "/usr/lib/AureStream/resources/resources";
 const TRUSTED_ASSETS: &str = "/usr/lib/AureStream/resources";
 const SOCKET_UNIT_PATH: &str = "/etc/systemd/system/aurestream-tun.socket";
 const SERVICE_UNIT_PATH: &str = "/etc/systemd/system/aurestream-tun.service";
@@ -241,12 +243,8 @@ fn start_session(
     }
     teardown_all();
 
-    let asset_dir = if Path::new(TRUSTED_ASSETS).is_dir() {
-        Some(Path::new(TRUSTED_ASSETS))
-    } else {
-        libxray_path.parent()
-    };
-    if let Some(dir) = asset_dir {
+    let asset_dir = resolve_trusted_asset_dir(&libxray_path);
+    if let Some(dir) = asset_dir.as_deref() {
         let _ = std::env::set_current_dir(dir);
     }
 
@@ -271,7 +269,7 @@ fn start_session(
         let _ = fs::remove_dir_all(&session_dir);
         format!("load libXray: {e}")
     })?;
-    lib.run_xray(&config_json, asset_dir).map_err(|e| {
+    lib.run_xray(&config_json, asset_dir.as_deref()).map_err(|e| {
         let _ = fs::remove_dir_all(&session_dir);
         format!("run libXray: {e}")
     })?;
@@ -469,8 +467,28 @@ fn delete_iface_if_present(name: &str) {
         .status();
 }
 
+fn resolve_trusted_asset_dir(libxray_path: &Path) -> Option<PathBuf> {
+    for candidate in [TRUSTED_ASSETS_NESTED, TRUSTED_ASSETS] {
+        let dir = Path::new(candidate);
+        if dir.join("geoip.dat").is_file() || dir.join("geosite.dat").is_file() {
+            return Some(dir.to_path_buf());
+        }
+    }
+    for candidate in [TRUSTED_ASSETS_NESTED, TRUSTED_ASSETS] {
+        let dir = Path::new(candidate);
+        if dir.is_dir() {
+            return Some(dir.to_path_buf());
+        }
+    }
+    libxray_path.parent().map(Path::to_path_buf)
+}
+
 fn resolve_libxray() -> Result<PathBuf, String> {
-    for candidate in [TRUSTED_LIBXRAY, TRUSTED_LIBXRAY_RESOURCES] {
+    for candidate in [
+        TRUSTED_LIBXRAY,
+        TRUSTED_LIBXRAY_RESOURCES,
+        TRUSTED_LIBXRAY_RESOURCES_NESTED,
+    ] {
         let path = Path::new(candidate);
         if !path.is_file() || path.is_symlink() {
             continue;

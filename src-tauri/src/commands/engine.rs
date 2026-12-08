@@ -1337,7 +1337,9 @@ pub async fn auto_connect_on_startup(app: &AppHandle) {
         Err(e) => {
             crate::tray::refresh_tray(app);
             log::error!("startup auto-connect failed: {e}");
-            crate::alert::emit_error_alert(app, "自动连接失败", e);
+            if engine.last_payload().state != "failed" {
+                crate::alert::emit_error_alert(app, "自动连接失败", e);
+            }
         }
     }
 }

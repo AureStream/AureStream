@@ -113,10 +113,15 @@ impl XrayEngine {
         Ok(lib)
     }
 
-    fn default_log_path(&self) -> Option<PathBuf> {
+    fn default_log_path(&self, enable_tun: bool) -> Option<PathBuf> {
         self.log_dir.as_ref().map(|dir| {
-            let today = chrono::Local::now().format("%Y-%m-%d");
-            dir.join(format!("{CORE_LOG_PREFIX}-{today}.log"))
+            if enable_tun {
+                // Separate TUN helper log so root-owned writes never lock out user daily logs and macOS tails the exact file.
+                dir.join(format!("{CORE_LOG_PREFIX}-helper.log"))
+            } else {
+                let today = chrono::Local::now().format("%Y-%m-%d");
+                dir.join(format!("{CORE_LOG_PREFIX}-{today}.log"))
+            }
         })
     }
 }
@@ -159,7 +164,7 @@ impl Engine for XrayEngine {
         remote_template: Option<&Value>,
     ) -> Result<(), EngineError> {
         if opts.log_path.is_none() {
-            opts.log_path = self.default_log_path();
+            opts.log_path = self.default_log_path(opts.enable_tun);
         }
         write_xray_config(path, node, opts, remote_template)
     }

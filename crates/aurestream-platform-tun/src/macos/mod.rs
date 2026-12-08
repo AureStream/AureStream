@@ -174,14 +174,7 @@ fn core_log_path() -> String {
 
 fn parse_api_port(path: &Path) -> Option<u16> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let arr = v.get("inbounds")?.as_array()?;
-    for ib in arr {
-        if ib.get("tag").and_then(|t| t.as_str()) == Some("api") {
-            return ib.get("port").and_then(|p| p.as_u64()).map(|p| p as u16);
-        }
-    }
-    None
+    crate::config_patch::parse_metrics_or_api_port(&raw)
 }
 
 fn wait_api(port: u16) -> bool {

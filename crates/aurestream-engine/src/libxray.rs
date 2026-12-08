@@ -320,16 +320,21 @@ pub fn resolve_libxray_path() -> Result<PathBuf, EngineError> {
                 candidates.push(grand.join("Resources").join("resources").join(name));
                 candidates.push(grand.join("resources").join(name));
                 candidates.push(grand.join("resources").join("resources").join(name));
-                // Linux deb/rpm: /usr/bin -> /usr/lib/AureStream/resources/libXray.so
-                candidates.push(
-                    grand
-                        .join("lib")
-                        .join(LINUX_PRODUCT_DIR)
-                        .join("resources")
-                        .join(name),
-                );
+                // Linux deb/rpm: /usr/bin -> /usr/lib/AureStream/[resources/[resources/]]libXray.so
+                let linux_dir = grand.join("lib").join(LINUX_PRODUCT_DIR);
+                candidates.push(linux_dir.join(name));
+                candidates.push(linux_dir.join("resources").join(name));
+                candidates.push(linux_dir.join("resources").join("resources").join(name));
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let linux_dir = PathBuf::from("/usr/lib").join(LINUX_PRODUCT_DIR);
+        candidates.push(linux_dir.join(name));
+        candidates.push(linux_dir.join("resources").join(name));
+        candidates.push(linux_dir.join("resources").join("resources").join(name));
     }
 
     candidates.extend([
@@ -379,9 +384,19 @@ pub fn resolve_asset_dir() -> Option<PathBuf> {
             if let Some(grand) = dir.parent() {
                 candidates.push(grand.join("Resources"));
                 candidates.push(grand.join("Resources").join("resources"));
-                candidates.push(grand.join("lib").join(LINUX_PRODUCT_DIR).join("resources"));
+                let linux_res = grand.join("lib").join(LINUX_PRODUCT_DIR).join("resources");
+                candidates.push(linux_res.join("resources"));
+                candidates.push(linux_res);
             }
         }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let linux_res = PathBuf::from("/usr/lib")
+            .join(LINUX_PRODUCT_DIR)
+            .join("resources");
+        candidates.push(linux_res.join("resources"));
+        candidates.push(linux_res);
     }
     candidates.extend([
         PathBuf::from("resources"),

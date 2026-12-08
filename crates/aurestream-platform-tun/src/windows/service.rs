@@ -131,23 +131,15 @@ unsafe extern "system" fn handler_ex(
     }
 }
 
-/// Parse API listen port from Xray config JSON.
+/// Parse API/metrics listen port from Xray config JSON.
 ///
-/// Supports v2 shape (`"tag":"api"` + separate `"port"`) and legacy
-/// `"listen": "127.0.0.1:PORT"`.
+/// Prefers `metrics.listen` (`"127.0.0.1:PORT"`), falling back to legacy
+/// `inbounds[tag=="api"].port` and `"api.listen"`.
 pub(crate) fn parse_api_port_from_config_text(content: &str) -> u16 {
+    if let Some(port) = crate::config_patch::parse_metrics_or_api_port(content) {
+        return port;
+    }
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
-        if let Some(arr) = v.get("inbounds").and_then(|x| x.as_array()) {
-            for ib in arr {
-                if ib.get("tag").and_then(|t| t.as_str()) == Some("api") {
-                    if let Some(p) = ib.get("port").and_then(|p| p.as_u64()) {
-                        if p > 0 && p <= u16::MAX as u64 {
-                            return p as u16;
-                        }
-                    }
-                }
-            }
-        }
         if let Some(listen) = v
             .get("api")
             .and_then(|a| a.get("listen"))
@@ -837,6 +829,8 @@ mod tests {
 
     #[test]
     fn parse_api_port_custom_and_fallback() {
+        let metrics = r#"{"metrics":{"tag":"metrics_out","listen":"127.0.0.1:18990"}}"#;
+        assert_eq!(parse_api_port_from_config_text(metrics), 18990);
         let custom = r#"{"api":{"listen":"127.0.0.1:19291"}}"#;
         assert_eq!(parse_api_port_from_config_text(custom), 19291);
         assert_eq!(parse_api_port_from_config_text("{}"), DEFAULT_API_PORT);

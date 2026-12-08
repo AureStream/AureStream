@@ -140,45 +140,115 @@ pub fn patch_tun_config_outbounds_interface(
     Ok(changed)
 }
 
+/// Parse the local Xray readiness port from a config JSON string.
+///
+/// Prefers `metrics.listen` (`"127.0.0.1:PORT"`), falling back to a legacy
+/// `inbounds[tag=="api"].port`.
+pub(crate) fn parse_metrics_or_api_port(raw: &str) -> Option<u16> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if let Some(listen) = v
+        .get("metrics")
+        .and_then(|m| m.get("listen"))
+        .and_then(|l| l.as_str())
+    {
+        if let Some((_, port_str)) = listen.rsplit_once(':') {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    return Some(port);
+                }
+            }
+        }
+    }
+    if let Some(arr) = v.get("inbounds").and_then(|x| x.as_array()) {
+        for ib in arr {
+            if ib.get("tag").and_then(|t| t.as_str()) == Some("api") {
+                if let Some(port) = ib
+                    .get("port")
+                    .and_then(|p| p.as_u64())
+                    .and_then(|p| u16::try_from(p).ok())
+                {
+                    if port > 0 {
+                        return Some(port);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_addr_port(obj: &serde_json::Value) -> Option<(String, u16)> {
+    let addr = obj
+        .get("address")
+        .or_else(|| obj.get("addr"))
+        .and_then(|a| a.as_str())?
+        .trim();
+    if addr.is_empty() {
+        return None;
+    }
+    let port = obj
+        .get("port")
+        .and_then(|p| p.as_u64())
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(443);
+    Some((addr.to_string(), port))
+}
+
+fn split_host_port(endpoint: &str) -> Option<(String, u16)> {
+    let trimmed = endpoint.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let (host, port_part) = rest.split_once("]:")?;
+        let port = port_part.parse::<u16>().ok()?;
+        return Some((host.to_string(), port));
+    }
+    let (host, port_part) = trimmed.rsplit_once(':')?;
+    let port = port_part.parse::<u16>().ok()?;
+    Some((host.to_string(), port))
+}
+
 fn first_proxy_server_endpoint(cfg: &serde_json::Value) -> Option<(String, u16)> {
     let outs = cfg.get("outbounds")?.as_array()?;
     for ob in outs {
         let proto = ob.get("protocol").and_then(|p| p.as_str()).unwrap_or("");
         if !matches!(
             proto,
-            "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria" | "hysteria2" | "wireguard"
+            "vless"
+                | "vmess"
+                | "trojan"
+                | "shadowsocks"
+                | "socks"
+                | "hysteria"
+                | "hysteria2"
+                | "wireguard"
         ) {
             continue;
         }
         let settings = ob.get("settings")?;
-        if let Some(vnext) = settings.get("vnext").and_then(|x| x.as_array()) {
-            if let Some(addr) = vnext
-                .first()
-                .and_then(|s| s.get("address"))
-                .and_then(|a| a.as_str())
-            {
-                let port = vnext
-                    .first()
-                    .and_then(|s| s.get("port"))
-                    .and_then(|p| p.as_u64())
-                    .and_then(|p| u16::try_from(p).ok())
-                    .unwrap_or(443);
-                return Some((addr.to_string(), port));
+        // 1. Flat address/port (libXray convertShareLinksToXrayJson format)
+        if let Some(ep) = read_addr_port(settings) {
+            return Some(ep);
+        }
+        // 2. vnext[0] (VLESS/VMess)
+        if let Some(first) = settings.get("vnext").and_then(|x| x.get(0)) {
+            if let Some(ep) = read_addr_port(first) {
+                return Some(ep);
             }
         }
-        if let Some(servers) = settings.get("servers").and_then(|x| x.as_array()) {
-            if let Some(addr) = servers.first().and_then(|s| {
-                s.get("address")
-                    .or_else(|| s.get("addr"))
-                    .and_then(|a| a.as_str())
-            }) {
-                let port = servers
-                    .first()
-                    .and_then(|s| s.get("port"))
-                    .and_then(|p| p.as_u64())
-                    .and_then(|p| u16::try_from(p).ok())
-                    .unwrap_or(443);
-                return Some((addr.to_string(), port));
+        // 3. servers[0] (Trojan/Shadowsocks/SOCKS)
+        if let Some(first) = settings.get("servers").and_then(|x| x.get(0)) {
+            if let Some(ep) = read_addr_port(first) {
+                return Some(ep);
+            }
+        }
+        // 4. peers[0].endpoint (WireGuard: "host:port" or "[ipv6]:port")
+        if let Some(endpoint) = settings
+            .get("peers")
+            .and_then(|x| x.get(0))
+            .and_then(|p| p.get("endpoint"))
+            .and_then(|e| e.as_str())
+        {
+            if let Some(ep) = split_host_port(endpoint) {
+                return Some(ep);
             }
         }
     }
@@ -467,6 +537,116 @@ mod tests {
                 "resolved proxy address {address} must bypass TUN: {routes:?}"
             );
         }
+    }
+
+    #[test]
+    fn patch_supports_libxray_flat_vless_xhttp_outbound() {
+        let dir = std::env::temp_dir().join(format!(
+            "aurestream-outbound-flat-vless-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.json");
+        let cfg = serde_json::json!({
+            "inbounds": [{
+                "protocol": "tun",
+                "settings": {
+                    "autoOutboundsInterface": "auto",
+                    "autoSystemRoutingTable": ["0.0.0.0/0"],
+                    "gateway": ["198.18.0.1/30"]
+                }
+            }],
+            "outbounds": [
+                {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": {
+                        "address": "203.0.113.10",
+                        "port": 443,
+                        "id": "11111111-1111-1111-1111-111111111111",
+                        "encryption": "none"
+                    },
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "security": "reality",
+                        "xhttpSettings": { "path": "/xhttp", "mode": "auto" }
+                    }
+                },
+                { "tag": "direct", "protocol": "freedom", "settings": {} }
+            ],
+            "routing": {
+                "rules": [
+                    { "type": "field", "network": "tcp,udp", "outboundTag": "proxy" }
+                ]
+            }
+        });
+        std::fs::write(&path, cfg.to_string()).unwrap();
+
+        let changed = patch_tun_config_outbounds_interface(path.to_str().unwrap(), "en0").unwrap();
+        assert!(changed);
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parsed["outbounds"][0]["streamSettings"]["sockopt"]["interface"],
+            "en0"
+        );
+        let tun_routes = parsed["inbounds"][0]["settings"]["autoSystemRoutingTable"]
+            .as_array()
+            .unwrap();
+        assert!(
+            !routes_contain(tun_routes, "203.0.113.10".parse().unwrap()),
+            "flat vless proxy server IP must bypass TUN: {tun_routes:?}"
+        );
+        assert!(routes_contain(tun_routes, "203.0.113.11".parse().unwrap()));
+
+        let rules = parsed["routing"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| {
+            r.get("outboundTag").and_then(|t| t.as_str()) == Some("direct")
+                && r.get("ip")
+                    .and_then(|a| a.as_array())
+                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("203.0.113.10")))
+        }));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_proxy_server_endpoint_supports_wireguard_and_socks() {
+        let wg = serde_json::json!({
+            "outbounds": [{
+                "tag": "proxy",
+                "protocol": "wireguard",
+                "settings": { "peers": [{ "endpoint": "[2001:db8::1]:51820" }] }
+            }]
+        });
+        assert_eq!(
+            first_proxy_server_endpoint(&wg),
+            Some(("2001:db8::1".to_string(), 51820))
+        );
+
+        let socks = serde_json::json!({
+            "outbounds": [{
+                "tag": "proxy",
+                "protocol": "socks",
+                "settings": { "address": "198.51.100.2", "port": 1080 }
+            }]
+        });
+        assert_eq!(
+            first_proxy_server_endpoint(&socks),
+            Some(("198.51.100.2".to_string(), 1080))
+        );
+    }
+
+    #[test]
+    fn parse_metrics_or_api_port_prefers_metrics_listen_with_api_fallback() {
+        let metrics_cfg = r#"{"metrics":{"tag":"metrics_out","listen":"127.0.0.1:18990"},"inbounds":[{"tag":"api","port":10809}]}"#;
+        assert_eq!(parse_metrics_or_api_port(metrics_cfg), Some(18990));
+
+        let legacy_api = r#"{"inbounds":[{"tag":"api","port":10810}]}"#;
+        assert_eq!(parse_metrics_or_api_port(legacy_api), Some(10810));
+
+        assert_eq!(parse_metrics_or_api_port("{}"), None);
     }
 
     fn routes_contain(routes: &[serde_json::Value], address: IpAddr) -> bool {

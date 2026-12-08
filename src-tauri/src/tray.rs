@@ -122,7 +122,12 @@ async fn toggle_mode(app: AppHandle, target: CaptureMode) {
                 "连接失败"
             };
             if let Err(err) = run_toggle(&app, target, stopping).await {
-                emit_error_alert(&app, title, err);
+                let already_failed = app
+                    .try_state::<EngineAppState>()
+                    .is_some_and(|e| e.last_payload().state == "failed");
+                if !already_failed {
+                    emit_error_alert(&app, title, err);
+                }
             }
         }
     }

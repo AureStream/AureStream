@@ -11,9 +11,10 @@ use super::{not_installed_error, TunError, TunServiceState};
 use std::path::{Path, PathBuf};
 
 pub const HELPER_PATH: &str = "/usr/lib/AureStream/aurestream-tun-helper";
-const TRUSTED_LIBXRAY_PATHS: [&str; 2] = [
+const TRUSTED_LIBXRAY_PATHS: [&str; 3] = [
     "/usr/lib/AureStream/libXray.so",
     "/usr/lib/AureStream/resources/libXray.so",
+    "/usr/lib/AureStream/resources/resources/libXray.so",
 ];
 const SOCKET_UNIT: &str = "/etc/systemd/system/aurestream-tun.socket";
 
@@ -272,12 +273,5 @@ fn capture_original_dns(iface: &str) -> Result<String, String> {
 
 fn parse_api_port_from_config(path: &Path) -> Option<u16> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let arr = v.get("inbounds")?.as_array()?;
-    for ib in arr {
-        if ib.get("tag").and_then(|t| t.as_str()) == Some("api") {
-            return ib.get("port").and_then(|p| p.as_u64()).map(|p| p as u16);
-        }
-    }
-    None
+    crate::config_patch::parse_metrics_or_api_port(&raw)
 }
