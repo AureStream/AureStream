@@ -76,7 +76,9 @@ fn tun_dns_forwards_srv_queries_instead_of_returning_empty_answers() {
         .unwrap();
     assert!(
         check.status.success(),
-        "Xray rejected DNS config: {}",
+        "Xray rejected DNS config (exit {:?}):\nstdout: {}\nstderr: {}",
+        check.status.code(),
+        String::from_utf8_lossy(&check.stdout),
         String::from_utf8_lossy(&check.stderr)
     );
     let _core = StoppedOnDrop(
