@@ -1,67 +1,33 @@
-import { invoke } from "@tauri-apps/api/core"
+import { pingNodes, type NodePingResult } from "./ipc"
 
-export const NODE_SPEED_TEST_TIMEOUT_MS = 5000
-/** Cap parallel TCP probes so large subscriptions stay responsive. */
-export const NODE_SPEED_TEST_CONCURRENCY = 8
+export const NODE_SPEED_TEST_TIMEOUT_SEC = 5
 
-export type SpeedTestNode = {
-  tag: string
-  server: string
-  port: number
+function toLatencyMs(result: Pick<NodePingResult, "success" | "delayMs">): number {
+  if (!result.success || typeof result.delayMs !== "number" || result.delayMs < 0) {
+    return -1
+  }
+  return Math.max(1, result.delayMs)
 }
 
 /**
- * TCP connect latency to the node server (not full proxy handshake).
- * Returns ms on success, `-1` on timeout / error.
+ * Measure real proxy RTT for a list of node IDs in a single `ping_nodes` batch call.
+ * Calls `onResult(nodeId, ms)` for each node (`> 0` ms on success, `-1` on failure).
+ * Propagates IPC rejections (e.g. when the core is connected) so the caller can alert the user.
  */
-export async function testNodeTcpLatency(
-  node: SpeedTestNode,
-  timeoutMs = NODE_SPEED_TEST_TIMEOUT_MS,
-): Promise<number> {
-  if (!node.server?.trim() || !node.port) return -1
+export async function testNodesLatencyBatch(
+  nodeIds: string[],
+  onResult: (nodeId: string, ms: number) => void,
+  options?: { timeoutSec?: number },
+): Promise<Record<string, number>> {
+  const uniqueIds = Array.from(new Set(nodeIds.map((id) => id.trim()).filter(Boolean)))
+  if (uniqueIds.length === 0) return {}
 
-  let timeoutId: ReturnType<typeof setTimeout> | undefined
-  const deadlineMs = Math.max(1, timeoutMs)
-  const timeoutPromise = new Promise<number>((resolve) => {
-    timeoutId = setTimeout(() => resolve(-1), deadlineMs)
-  })
-
-  const latencyPromise = invoke<number>("ping_tcp", {
-    host: node.server.trim(),
-    port: node.port,
-    timeoutMs: deadlineMs,
-  })
-    .then((latency) => (typeof latency === "number" && latency > 0 ? latency : -1))
-    .catch(() => -1)
-
-  try {
-    return await Promise.race([latencyPromise, timeoutPromise])
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId)
+  const results = await pingNodes(uniqueIds, options?.timeoutSec ?? NODE_SPEED_TEST_TIMEOUT_SEC)
+  const map: Record<string, number> = {}
+  for (const res of results) {
+    const ms = toLatencyMs(res)
+    map[res.nodeId] = ms
+    onResult(res.nodeId, ms)
   }
-}
-
-/** Run probes with a fixed concurrency pool; calls `onResult` as each finishes. */
-export async function testNodesTcpLatencyBatch(
-  nodes: SpeedTestNode[],
-  onResult: (tag: string, ms: number) => void,
-  options?: { concurrency?: number; timeoutMs?: number },
-): Promise<void> {
-  const concurrency = Math.max(1, options?.concurrency ?? NODE_SPEED_TEST_CONCURRENCY)
-  const timeoutMs = options?.timeoutMs ?? NODE_SPEED_TEST_TIMEOUT_MS
-  let index = 0
-
-  async function worker() {
-    while (index < nodes.length) {
-      const i = index
-      index += 1
-      const node = nodes[i]
-      if (!node) continue
-      const ms = await testNodeTcpLatency(node, timeoutMs)
-      onResult(node.tag, ms)
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(concurrency, nodes.length) }, () => worker())
-  await Promise.all(workers)
+  return map
 }

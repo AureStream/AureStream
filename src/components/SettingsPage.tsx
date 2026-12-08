@@ -19,20 +19,6 @@ import {
 import { cn } from "@/lib/utils"
 
 const Icons = {
-  Power: () => (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-      <line x1="12" y1="2" x2="12" y2="12" />
-    </svg>
-  ),
-  Minimize: () => (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <polyline points="4 14 10 14 10 20" />
-      <polyline points="20 10 14 10 14 4" />
-      <line x1="14" y1="10" x2="21" y2="3" />
-      <line x1="3" y1="21" x2="10" y2="14" />
-    </svg>
-  ),
   Zap: () => (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
@@ -135,8 +121,6 @@ export default function SettingsPage() {
     setSaving(true)
     try {
       const next = await settingsSet({
-        autostart: patch.autostart,
-        silentStart: patch.silentStart,
         autoConnect: patch.autoConnect,
         autoConnectMode: patch.autoConnectMode,
       })
@@ -190,61 +174,7 @@ export default function SettingsPage() {
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            {/* Section 1: System & Boot */}
-            <div className="flex flex-col gap-2">
-              <span className="px-1 text-[12px] font-semibold text-[#8b93a0] uppercase tracking-wider">
-                系统与启动
-              </span>
-              <div className="overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-white shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
-                {/* Autostart row */}
-                <div className="flex items-center justify-between gap-3 px-4 py-3.5 border-b border-[#f1f2f4] dark:border-border/60">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]">
-                      <Icons.Power />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[14px] font-bold text-[#1a1d21] dark:text-foreground">
-                        开机自启动
-                      </div>
-                      <div className="text-[12px] font-medium text-[#8b93a0]">
-                        开机时自动在后台启动 AureStream
-                      </div>
-                    </div>
-                  </div>
-                  <Switch
-                    checked={settings.autostart}
-                    disabled={saving}
-                    onCheckedChange={(checked) => void handleUpdate({ autostart: checked })}
-                    aria-label="开机自启动"
-                  />
-                </div>
-
-                {/* Silent start row */}
-                <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]">
-                      <Icons.Minimize />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[14px] font-bold text-[#1a1d21] dark:text-foreground">
-                        静默启动到托盘
-                      </div>
-                      <div className="text-[12px] font-medium text-[#8b93a0]">
-                        启动时不弹出主窗口，直接常驻系统托盘
-                      </div>
-                    </div>
-                  </div>
-                  <Switch
-                    checked={settings.silentStart}
-                    disabled={saving}
-                    onCheckedChange={(checked) => void handleUpdate({ silentStart: checked })}
-                    aria-label="静默启动到托盘"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Section 2: Auto-connect */}
+            {/* Section 1: Auto-connect */}
             <div className="flex flex-col gap-2">
               <span className="px-1 text-[12px] font-semibold text-[#8b93a0] uppercase tracking-wider">
                 自动代理连接
