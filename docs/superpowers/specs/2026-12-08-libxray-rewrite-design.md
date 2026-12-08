@@ -82,16 +82,15 @@ AureStream/
 
 在调用 `run_xray` 前设置 `XRAY_LOCATION_ASSET`（或在 Xray JSON `env` 字段中传入 `xray.location.asset`），确保 geoip/geosite 路径正确。
 
-### 4.2 节点模型与订阅解析（启动拉取、纯内存持有）
-- **移除 `subs.json` 落盘与启动对账**：取消本地订阅缓存文件、`SUBS_SCHEMA_VERSION`、`bodies -> nodes` 重建与 `reconcile_persisted_state`。
-- **拉取时机**：App 启动检测到有效登录态时自动异步触发 `subs_sync`（同步拉取订阅与远程 `XrayPolicy`）；登录成功或用户手动点刷新时复用同一路径。
-- **磁盘持久化最小化**：仅保留 `auth-session.json`（登录态）与极简 `prefs.json`（上次选中的 `node_key`、捕获模式、路由模式）；拉回新订阅后按 `node_key` 匹配选中节点，若不存在则自动回落到首个节点。
-- **解析流程**：拉回订阅原文后，直接调用 `libXray.convert_share_links(body)`，从返回的 `outbounds` JSON 数组中提取极简节点元数据放内存：
-  - `key`：稳定节点标识（协议 + 地址 + 端口 + tag 哈希）
-  - `name`：来自 `outbound.tag`
-  - `protocol`：`outbound.protocol`（vless / vmess / trojan / shadowsocks / hysteria 等）
-  - `server` / `port`：用于 UI 展示与 TUN 路由直连排除（从 `settings.address`/`settings.port` 或 `settings.vnext[0]`/`settings.servers[0]` 提取）
-  - `outbound_json`：完整 `serde_json::Value`，直接参与 Xray JSON 组装，不再手写各协议字段映射。
+### 4.2 核心主链路（点击启动即拉取订阅 → 合并规则 → 启动）
+- **移除所有缓存与后台刷新复杂度**：取消 `subs.json` 落盘、`policy.json` 磁盘缓存、后台定时 `spawn_refresher`、窗口焦点刷新、`SUBS_SCHEMA_VERSION`、`bodies -> nodes` 重建与 `reconcile_persisted_state`。
+- **磁盘持久化最小化**：仅保留 `auth-session.json`（登录态）与极简 `prefs.json`（上次选中的 `node_key`、捕获模式、路由模式）。
+- **主链路（每次点击启动 / 托盘开启 / 切节点重启）**：
+  1. **拉取订阅与远程策略**：并发拉取最新订阅原文与最新远程 `XrayPolicy`（若已连接需重连/切模式，先停旧连接再拉取，避免经由失效代理请求）；订阅拉取失败直接中止并弹窗报错，远程策略拉取失败则回落到内置默认分流规则并记日志。
+  2. **解析与匹配节点**：调用 `libXray.convert_share_links(body)` 得到带 `tag` 的规范 `outbounds` JSON 列表并更新内存节点表（推送 `subs-updated`）；提取极简元数据 `{ key, name, protocol, server, port, outbound_json }`，按当前选中的 `node_key` 匹配节点（若原节点已下线则回落到首个节点）。
+  3. **规则配置合并**：把选中节点的 `outbound_json` 与最新 `XrayPolicy`、本地入站（SOCKS/HTTP 或 TUN）、日志路径、`metrics` 合并生成最终 Xray JSON。
+  4. **启动内核**：系统代理模式走主进程 `libXray.run_xray()` + 设置系统代理；TUN 模式交给提权 helper 加载 `libXray` 启动。
+- **App 启动 / 登录后 / 节点页手动刷新**：同样复用第 1–2 步拉取最新订阅更新内存节点列表，供选节点与测速使用。
 
 ### 4.3 配置拼装（含远程 `XrayPolicy`、日志、metrics、TUN）
 保留现有 `XrayPolicy` 校验逻辑，拼装最终 Xray JSON：
@@ -161,7 +160,7 @@ AureStream/
 
 1. 删除 `crates/aurestream-config/` 及其 workspace 成员注册。
 2. 移除 `tauri-plugin-autostart` 及 `settings.rs`、`lib.rs`、前端设置页中的开机启动与静默启动逻辑。
-3. 精简 `src-tauri/src/persist.rs` 与 `state.rs`：删除 `subs.json` 落盘、旧版 schema 迁移、`bodies -> nodes` 重建、`reconcile_persisted_state` 与 `docs/persist-compat.md` 引用，仅保留 `auth-session.json` 与极简 `prefs.json` 原子读写。
+3. 精简 `src-tauri/src/persist.rs`、`state.rs` 与 `commands/policy.rs`：删除 `subs.json`、`policy.json` 落盘、后台定时 `spawn_refresher`、旧版 schema 迁移、`bodies -> nodes` 重建、`reconcile_persisted_state` 与 `docs/persist-compat.md` 引用，仅保留 `auth-session.json` 与极简 `prefs.json` 原子读写。
 4. 清理失效的 sidecar 集成测试（`smoke_sidecar.rs` / `xhttp_sidecar.rs` / `dns_srv_sidecar.rs`），替换为基于 `libXray` FFI 的单元测试与集成测试。
 
 ---
