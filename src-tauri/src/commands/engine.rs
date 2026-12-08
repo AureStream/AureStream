@@ -1112,6 +1112,24 @@ pub fn engine_get_state(engine: State<'_, EngineAppState>) -> EngineStatePayload
     engine.last_payload()
 }
 
+/// Match a node explicitly picked by the user: exact `id` first, then `name == tag`.
+fn find_explicit_node(nodes: &[ParsedNode], id: &str, tag: &str) -> Result<ParsedNode, String> {
+    if !id.is_empty() {
+        if let Some(node) = nodes.iter().find(|n| n.id == id) {
+            return Ok(node.clone());
+        }
+    }
+    if !tag.is_empty() {
+        if let Some(node) = nodes.iter().find(|n| n.name == tag) {
+            return Ok(node.clone());
+        }
+    }
+    Err(format!(
+        "node_not_found:{}",
+        if !id.is_empty() { id } else { tag }
+    ))
+}
+
 /// Persist selected node; if Running, reconnect through the full pipeline.
 #[tauri::command]
 pub async fn engine_select_node(
@@ -1130,12 +1148,7 @@ pub async fn engine_select_node(
     }
 
     let snap = subs.snapshot()?;
-    let node = snap
-        .nodes
-        .iter()
-        .find(|n| (!id.is_empty() && n.id == id) || (!tag.is_empty() && n.name == tag))
-        .cloned()
-        .ok_or_else(|| format!("node_not_found:{}", if !id.is_empty() { id } else { tag }))?;
+    let node = find_explicit_node(&snap.nodes, &id, &tag)?;
 
     let _guard = engine.gate.lock().await;
     engine.save_selection(&node, None, None)?;
@@ -1453,6 +1466,26 @@ mod tests {
         assert_eq!(match_node(&nodes, None, Some(&b.id)).unwrap().id, b.id);
         assert_eq!(match_node(&nodes, Some("missing"), None).unwrap().id, a.id);
         assert_eq!(match_node(&[], None, None), Err("no_nodes".into()));
+    }
+
+    #[test]
+    fn find_explicit_node_prefers_exact_id_over_duplicate_display_name() {
+        let first = sample_node("HK-Shared", "hk1.example.com");
+        let second = sample_node("HK-Shared", "hk2.example.com");
+        assert_ne!(first.id, second.id);
+        let nodes = vec![first.clone(), second.clone()];
+
+        let picked = find_explicit_node(&nodes, &second.id, "HK-Shared").unwrap();
+        assert_eq!(picked.id, second.id);
+        assert_eq!(picked.server, "hk2.example.com");
+
+        let by_name = find_explicit_node(&nodes, "", "HK-Shared").unwrap();
+        assert_eq!(by_name.id, first.id);
+
+        assert_eq!(
+            find_explicit_node(&nodes, "missing", "missing"),
+            Err("node_not_found:missing".into())
+        );
     }
 
     #[test]
