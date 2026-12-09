@@ -73,7 +73,7 @@ export default function ProfilePage() {
   const { user, authLoading, logout } = useAuth()
   const { subscriptions, activeId, nodes, syncing, syncSubscriptions } = useSubs()
   const { engine, stop } = useEngine()
-  const { showConfirm, showErrorFromUnknown, showInfo, showError } = useAlert()
+  const { showConfirm, showErrorFromUnknown, showInfo, showToast } = useAlert()
   const updater = useUpdateOptional()
   const [appVersion, setAppVersion] = useState(APP_VERSION)
   const [settings, setSettings] = useState<AppSettings | null>(null)
@@ -199,14 +199,14 @@ export default function ProfilePage() {
     if (!updater || updater.isChecking) return
     try {
       const update = await updater.checkForUpdate({ interactive: true })
-      if (!update) {
-        showInfo(`当前已是最新版本 (${appVersion})`, "检查更新")
-      }
+      showToast(update
+        ? { message: `发现新版本 v${update.version}，点击更新按钮安装`, kind: "success" }
+        : { message: `当前已是最新版本 (${appVersion})`, kind: "info" })
     } catch (err) {
-      showError(
-        `检查更新失败：${err instanceof Error ? err.message : String(err)}。若网络受限，请连接节点后再试。`,
-        "检查更新",
-      )
+      showToast({
+        message: `检查更新失败：${err instanceof Error ? err.message : String(err)}。若网络受限，请连接节点后再试。`,
+        kind: "error",
+      })
     }
   }
 

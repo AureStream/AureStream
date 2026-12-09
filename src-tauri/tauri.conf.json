@@ -24,7 +24,7 @@
         "maximizable": false,
         "minimizable": true,
         "closable": true,
-        "decorations": true,
+        "decorations": false,
         "visible": false
       }
     ],
