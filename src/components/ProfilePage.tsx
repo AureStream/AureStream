@@ -1,14 +1,24 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { getVersion } from "@tauri-apps/api/app"
-import { RefreshCw } from "lucide-react"
+import { RefreshCw, Shield, Zap } from "lucide-react"
 import { useAlert } from "@/contexts/AlertContext"
 import { useAuth } from "@/contexts/AuthContext"
 import { useEngine } from "@/contexts/EngineContext"
 import { useSubs } from "@/contexts/SubsContext"
 import { useUpdateOptional } from "@/components/ForceUpdateGate"
 import MobileTopBar from "@/components/MobileTopBar"
+import { Switch } from "@/components/ui/switch"
 import { APP_VERSION, formatAppVersionLabel } from "@/lib/app-version"
+import {
+  engineProbeTun,
+  engineUninstallHelper,
+  onSettingsChanged,
+  settingsGet,
+  settingsSet,
+  type AppSettings,
+  type AutoConnectMode,
+} from "@/lib/ipc"
 import { cn } from "@/lib/utils"
 
 const ONE_GB = 1024 * 1024 * 1024
@@ -71,9 +81,13 @@ export default function ProfilePage() {
   const { user, authLoading, logout } = useAuth()
   const { subscriptions, activeId, nodes, syncing, syncSubscriptions } = useSubs()
   const { engine, stop } = useEngine()
-  const { showErrorFromUnknown, showInfo, showError } = useAlert()
+  const { showConfirm, showErrorFromUnknown, showInfo, showError } = useAlert()
   const updater = useUpdateOptional()
   const [appVersion, setAppVersion] = useState(APP_VERSION)
+  const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [savingSettings, setSavingSettings] = useState(false)
+  const [tunHelperReady, setTunHelperReady] = useState(false)
+  const [uninstallingHelper, setUninstallingHelper] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -87,6 +101,82 @@ export default function ProfilePage() {
       cancelled = true
     }
   }, [])
+
+  const refreshTunHelper = useCallback(async () => {
+    try {
+      const s = await engineProbeTun()
+      setTunHelperReady(s === "ready" || s === "running")
+    } catch {
+      setTunHelperReady(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void settingsGet()
+      .then((data) => {
+        if (!cancelled) setSettings(data)
+      })
+      .catch((err) => {
+        if (!cancelled) showErrorFromUnknown(err, "加载设置失败", "设置错误")
+      })
+    void refreshTunHelper()
+
+    const unlistenPromise = onSettingsChanged((updated) => {
+      if (!cancelled) setSettings(updated)
+    })
+    return () => {
+      cancelled = true
+      void unlistenPromise.then((fn) => fn())
+    }
+  }, [refreshTunHelper, showErrorFromUnknown])
+
+  const handleUpdateSettings = async (patch: Partial<AppSettings>) => {
+    if (!settings || savingSettings) return
+    setSavingSettings(true)
+    try {
+      const next = await settingsSet({
+        autoConnect: patch.autoConnect,
+        autoConnectMode: patch.autoConnectMode,
+      })
+      setSettings(next)
+    } catch (err) {
+      showErrorFromUnknown(err, "保存设置失败", "设置错误")
+    } finally {
+      setSavingSettings(false)
+    }
+  }
+
+  const handleUninstallHelper = async () => {
+    const ok = await showConfirm({
+      title: "卸载虚拟网卡组件",
+      message:
+        "将卸载虚拟网卡特权组件：\n• macOS：SMJobBless Helper\n• Windows：TUN 系统服务\n• Linux：pkexec Helper + polkit\n\n卸载后需重新开启虚拟网卡才会再次安装。",
+      kind: "error",
+      confirmLabel: "确认卸载",
+    })
+    if (!ok) return
+    setUninstallingHelper(true)
+    try {
+      await engineUninstallHelper()
+      setTunHelperReady(false)
+      showInfo(
+        "虚拟网卡组件已卸载。删除本应用前建议先执行此操作；若直接删除应用，各平台也会在后台自动清理残留组件。",
+        "卸载完成",
+      )
+      void refreshTunHelper()
+    } catch (err) {
+      showErrorFromUnknown(err, "卸载虚拟网卡组件失败", "卸载失败")
+    } finally {
+      setUninstallingHelper(false)
+    }
+  }
+
+  const modeOptions: { id: AutoConnectMode; label: string }[] = [
+    { id: "last", label: "上次使用" },
+    { id: "system", label: "系统代理" },
+    { id: "tun", label: "虚拟网卡" },
+  ]
 
   const emailUser = user?.email ?? "User"
   const displayName = emailUser.split("@")[0]
@@ -267,7 +357,7 @@ export default function ProfilePage() {
               <div className="flex items-center gap-1.5">
                 <span className="size-2 rounded-full bg-[var(--auth-accent)]" />
                 <span className="text-[13px] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
-                  服务详情
+                  服务与设置
                 </span>
               </div>
               <span className="rounded-full bg-[var(--auth-accent)]/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--auth-accent)]">
@@ -311,6 +401,74 @@ export default function ProfilePage() {
                 <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
                   {nodes.length > 0 ? `${nodes.length} 个节点` : "暂无节点"}
                 </span>
+              </div>
+
+              <div className="py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
+                    <Zap className="size-4 text-[#8b93a0]" />
+                    <span className="text-[13px] font-medium">启动时自动连接</span>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={Boolean(settings?.autoConnect)}
+                    disabled={!settings || savingSettings}
+                    onCheckedChange={(checked) => void handleUpdateSettings({ autoConnect: checked })}
+                    aria-label="启动时自动连接"
+                  />
+                </div>
+                {settings?.autoConnect ? (
+                  <div className="mt-2 grid grid-cols-3 gap-1.5">
+                    {modeOptions.map((opt) => {
+                      const selected = settings.autoConnectMode === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={savingSettings}
+                          onClick={() => void handleUpdateSettings({ autoConnectMode: opt.id })}
+                          className={cn(
+                            "cursor-pointer rounded-lg py-1 text-center text-[11px] font-semibold transition-all",
+                            selected
+                              ? "bg-[var(--auth-accent)]/10 text-[var(--auth-accent)] ring-1 ring-[var(--auth-accent)]/30"
+                              : "bg-[#f3f4f6] text-[#6b7280] hover:bg-[#e9ebef] dark:bg-muted/60 dark:text-muted-foreground",
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 py-2">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
+                  <Shield className="size-4 text-[#8b93a0]" />
+                  <span className="text-[13px] font-medium">特权网卡组件</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={cn(
+                      "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                      tunHelperReady
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                    )}
+                  >
+                    {tunHelperReady ? "已就绪" : "未安装"}
+                  </span>
+                  {tunHelperReady ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleUninstallHelper()}
+                      disabled={uninstallingHelper}
+                      className="inline-flex shrink-0 cursor-pointer items-center rounded-full border border-border bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#6b7280] transition-all hover:bg-muted active:scale-95 disabled:opacity-60 dark:bg-card dark:text-muted-foreground"
+                    >
+                      {uninstallingHelper ? "卸载中…" : "卸载"}
+                    </button>
+                  ) : null}
+                </div>
               </div>
 
               <div className="flex items-center justify-between py-2">
