@@ -146,9 +146,8 @@ export default function ProfilePage() {
     <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#fafbfc] animate-fade-in dark:bg-background">
       <MobileTopBar onBack={() => navigate("/")} title="个人中心" />
 
-      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 pb-4 pt-1">
-        <div className="flex flex-col gap-2.5">
-          {/* User Account Header Card */}
+      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 pb-5 pt-2">
+        {/* User Account Header Card */}
           <section className="flex items-center gap-3 rounded-[1.1rem] border border-[#eceef1] bg-white px-3.5 py-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
             <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-full border border-white/80 bg-[#f1f2f4] shadow-sm dark:border-border dark:bg-muted">
               <img src="/avatar.svg" alt="" className="h-full w-full object-cover" />
@@ -354,10 +353,9 @@ export default function ProfilePage() {
               </div>
             </div>
           </section>
-        </div>
 
         {/* Bottom Single Logout Button */}
-        <div className="mx-auto mt-3 w-full max-w-[340px]">
+        <div className="mx-auto w-full max-w-[340px]">
           <button
             type="button"
             onClick={() => void handleLogout()}

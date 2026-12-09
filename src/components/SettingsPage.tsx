@@ -167,13 +167,13 @@ export default function SettingsPage() {
     <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-white animate-fade-in dark:bg-background">
       <MobileTopBar onBack={() => navigate(-1)} title="通用设置" />
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-4 pt-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-5 pt-2">
         {loading || !settings ? (
           <div className="flex flex-1 items-center justify-center text-sm text-[#9aa0a6]">
             正在加载设置…
           </div>
         ) : (
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-1 flex-col justify-between gap-3">
             {/* Section 1: Auto-connect */}
             <div className="flex flex-col gap-1.5">
               <span className="px-1 text-[11px] font-semibold text-[#8b93a0] uppercase tracking-wider">
