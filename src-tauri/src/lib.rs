@@ -67,7 +67,7 @@ pub fn run() {
             log::info!("normal launch — showing main window");
             window_util::show_main_window(&handle);
 
-            // Populate in-memory node list immediately when an auth session exists.
+            // Populate in-memory node list + remote policy immediately when authenticated.
             if has_token {
                 let subs_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
@@ -77,9 +77,14 @@ pub fn run() {
                     let Some(subs) = subs_handle.try_state::<SubsState>() else {
                         return;
                     };
-                    if let Err(err) =
-                        commands::subs::fetch_and_parse_subs(&auth, &subs, Some(&subs_handle)).await
-                    {
+                    let Some(engine) = subs_handle.try_state::<EngineAppState>() else {
+                        return;
+                    };
+                    let (subs_res, _) = tokio::join!(
+                        commands::subs::fetch_and_parse_subs(&auth, &subs, Some(&subs_handle)),
+                        commands::engine::refresh_remote_policy(&auth, &engine),
+                    );
+                    if let Err(err) = subs_res {
                         log::warn!("startup background subscription fetch failed: {err}");
                     }
                 });

@@ -214,13 +214,19 @@ pub fn subs_list(subs: State<'_, SubsState>) -> Result<SubsUpdatedPayload, Strin
     Ok(SubsUpdatedPayload::from(&snap))
 }
 
-/// Pull Worker subscription list, download provider body, parse via `libXray`, emit `subs-updated`.
+/// Pull Worker subscription list, download provider body, parse via `libXray`,
+/// refresh remote policy in parallel, and emit `subs-updated`.
 #[tauri::command]
 pub async fn subs_sync(
     app: AppHandle,
     auth: State<'_, AuthState>,
     subs: State<'_, SubsState>,
+    engine: State<'_, crate::commands::EngineAppState>,
 ) -> Result<SubsUpdatedPayload, SubsIpcError> {
-    let snapshot = fetch_and_parse_subs(&auth, &subs, Some(&app)).await?;
+    let (subs_res, _) = tokio::join!(
+        fetch_and_parse_subs(&auth, &subs, Some(&app)),
+        crate::commands::engine::refresh_remote_policy(&auth, &engine),
+    );
+    let snapshot = subs_res?;
     Ok(SubsUpdatedPayload::from(&snapshot))
 }

@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::commands::subs::{
-    api_client, emit_subs_updated, fetch_and_parse_subs, is_expired_token,
+    api_client, emit_subs_updated, is_expired_token,
 };
 use crate::persist::{read_json_opt, write_json};
 use crate::state::{AuthState, Prefs, SubsState, PREFS_FILE};
@@ -530,6 +530,22 @@ fn match_node(
     Ok(nodes[0].clone())
 }
 
+/// Fetch and store the remote Xray JSON template from the Worker in memory (best-effort).
+pub(crate) async fn refresh_remote_policy(auth: &AuthState, engine_state: &EngineAppState) {
+    let client = api_client();
+    match fetch_remote_policy(&client, auth).await {
+        Ok(tpl) => {
+            if let Ok(mut g) = engine_state.last_remote_template.lock() {
+                *g = tpl;
+            }
+            log::info!("remote xray policy refreshed in memory");
+        }
+        Err(err) => {
+            log::warn!("remote xray policy fetch failed (keeping previous/fallback): {err}");
+        }
+    }
+}
+
 /// Fetch the remote Xray JSON template from the Worker (best-effort; caller falls back to `None`).
 async fn fetch_remote_policy(
     client: &ApiClient,
@@ -1024,8 +1040,6 @@ async fn start_steps(
                 .engine
                 .finish_external_start()
                 .map_err(|e| e.to_string())?;
-
-            let _ = clear_system_proxy();
         }
         CaptureMode::Off => {
             return Err("invalid_capture_mode".into());
@@ -1035,19 +1049,18 @@ async fn start_steps(
     Ok(())
 }
 
-/// Full connect pipeline (must be called while holding `engine_state.gate`):
-/// stop if running -> concurrently fetch subscription + remote policy ->
-/// match node -> build config -> start.
+/// Connect pipeline (must be called while holding `engine_state.gate`):
+/// stop if running -> use in-memory nodes & remote template (fetched on startup
+/// or manual sync, never blocks on network here) -> match node -> build config -> start.
 async fn connect_pipeline(
     app: &AppHandle,
-    auth: &AuthState,
+    _auth: &AuthState,
     subs: &SubsState,
     engine_state: &EngineAppState,
     requested_node_id: Option<&str>,
     mode: CaptureMode,
     smart_routing: bool,
 ) -> Result<(), String> {
-    let was_running = matches!(engine_state.engine.state(), EngineState::Running);
     let has_previous_runtime = engine_state.cleanup_mode() != CaptureMode::Off
         || !matches!(engine_state.engine.state(), EngineState::Idle);
     // Emit Starting immediately so desktop UI & tray react before teardown begins.
@@ -1074,50 +1087,18 @@ async fn connect_pipeline(
         return Err(reason);
     }
 
-    // Hot switch (mode / node / routing toggle while already connected): reuse
-    // in-memory nodes and remote template to avoid a full network round-trip.
-    let cached_snap = if was_running {
-        subs.snapshot().ok().filter(|s| !s.nodes.is_empty())
-    } else {
-        None
-    };
-
-    let (snapshot, remote_template) = if let Some(snap) = cached_snap {
-        let tpl = engine_state
-            .last_remote_template
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
-        log::info!("engine_start hot switch: reusing {} in-memory nodes", snap.nodes.len());
-        (snap, tpl)
-    } else {
-        let client = api_client();
-        let (subs_res, policy_res) = tokio::join!(
-            fetch_and_parse_subs(auth, subs, Some(app)),
-            fetch_remote_policy(&client, auth),
-        );
-
-        let snap = match subs_res {
-            Ok(snap) => snap,
-            Err(err) => {
-                let reason = err.code;
-                fail_cleanup(app, engine_state, reason.clone()).await;
-                return Err(reason);
-            }
-        };
-
-        let tpl = match policy_res {
-            Ok(tpl) => tpl,
-            Err(err) => {
-                log::warn!("remote xray policy fetch failed (using built-in fallback): {err}");
-                None
-            }
-        };
-        if let Ok(mut g) = engine_state.last_remote_template.lock() {
-            *g = tpl.clone();
+    let snapshot = match subs.snapshot() {
+        Ok(snap) => snap,
+        Err(reason) => {
+            fail_cleanup(app, engine_state, reason.clone()).await;
+            return Err(reason);
         }
-        (snap, tpl)
     };
+    let remote_template = engine_state
+        .last_remote_template
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
 
     let remembered_id = engine_state.selected_node_id();
     let node = match match_node(&snapshot.nodes, requested_node_id, remembered_id.as_deref()) {
