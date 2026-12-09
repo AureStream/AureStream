@@ -950,20 +950,34 @@ pub fn spawn_engine_health_monitor(app: &AppHandle) {
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut tun_miss_streak: u8 = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let Some(engine_state) = app.try_state::<EngineAppState>() else {
+                tun_miss_streak = 0;
                 continue;
             };
             let payload = engine_state.last_payload();
-            if payload.state == "running"
-                && engine_state.capture_mode() == CaptureMode::Tun
-                && tun_runtime_is_missing()
-            {
-                let reason = "TUN 服务意外停止".to_string();
-                let _ = engine_state.engine.fail_external_start(reason.clone());
-                handle_runtime_failure(&app, reason).await;
-                continue;
+            if payload.state == "running" && engine_state.capture_mode() == CaptureMode::Tun {
+                let metrics_port = engine_state.metrics_port();
+                if tun_runtime_is_missing(metrics_port).await {
+                    tun_miss_streak = tun_miss_streak.saturating_add(1);
+                    if tun_miss_streak >= TUN_HEALTH_MISS_THRESHOLD {
+                        // Re-verify state after async probe so a concurrent stop/switch never false-alarms.
+                        if engine_state.last_payload().state == "running"
+                            && engine_state.capture_mode() == CaptureMode::Tun
+                        {
+                            tun_miss_streak = 0;
+                            let reason = "TUN 服务意外停止".to_string();
+                            let _ = engine_state.engine.fail_external_start(reason.clone());
+                            handle_runtime_failure(&app, reason).await;
+                        }
+                    }
+                    continue;
+                }
+                tun_miss_streak = 0;
+            } else {
+                tun_miss_streak = 0;
             }
             let EngineState::Failed { reason } = engine_state.engine.state() else {
                 continue;
@@ -975,14 +989,34 @@ pub fn spawn_engine_health_monitor(app: &AppHandle) {
     });
 }
 
-#[cfg(target_os = "windows")]
-fn tun_runtime_is_missing() -> bool {
-    !matches!(platform_tun::probe(), TunServiceState::Running)
+const TUN_HEALTH_MISS_THRESHOLD: u8 = 2;
+
+fn tun_probe_indicates_alive(state: TunServiceState, require_running_state: bool) -> bool {
+    if require_running_state {
+        matches!(state, TunServiceState::Running)
+    } else {
+        matches!(state, TunServiceState::Ready | TunServiceState::Running)
+    }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn tun_runtime_is_missing() -> bool {
-    false
+async fn tun_runtime_is_missing(metrics_port: u16) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        let require_running_state = cfg!(any(target_os = "linux", target_os = "windows"));
+        let service_state = tokio::task::spawn_blocking(platform_tun::probe)
+            .await
+            .unwrap_or(TunServiceState::NotInstalled);
+        if !tun_probe_indicates_alive(service_state, require_running_state) {
+            return true;
+        }
+        // Verify the Xray core inside the elevated helper is still serving its local metrics endpoint.
+        query_metrics_stats(metrics_port).await.is_err()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = metrics_port;
+        false
+    }
 }
 
 fn build_options_for(
@@ -1504,6 +1538,19 @@ mod tests {
         engine.finish_capture_cleanup(true);
         assert_eq!(engine.cleanup_mode(), CaptureMode::Off);
         assert!(!engine.runtime_session_path.exists());
+    }
+
+    #[test]
+    fn tun_probe_alive_rules_cover_all_platforms() {
+        // Linux & Windows require TunServiceState::Running
+        assert!(tun_probe_indicates_alive(TunServiceState::Running, true));
+        assert!(!tun_probe_indicates_alive(TunServiceState::Ready, true));
+        assert!(!tun_probe_indicates_alive(TunServiceState::NotInstalled, true));
+
+        // macOS helper probe reports Ready while installed; core liveness is checked via metrics port
+        assert!(tun_probe_indicates_alive(TunServiceState::Running, false));
+        assert!(tun_probe_indicates_alive(TunServiceState::Ready, false));
+        assert!(!tun_probe_indicates_alive(TunServiceState::NotInstalled, false));
     }
 
     #[test]

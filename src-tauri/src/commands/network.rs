@@ -1,8 +1,7 @@
 //! Node latency probe IPC via concurrent TCP connect (works while connected or idle).
 //!
-//! When macOS TUN (`utun233`) is active, binds probe sockets to the physical uplink
-//! interface (`IP_BOUND_IF`) so packets bypass `utun233` instead of getting an instant
-//! local 1ms SYN-ACK from Xray's userspace netstack.
+//! Under TUN, bind probe sockets to the physical uplink so they measure the
+//! remote server instead of Xray's local userspace TCP stack.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -38,6 +37,61 @@ fn normalize_timeout_sec(timeout_sec: Option<u32>) -> u32 {
         .clamp(1, MAX_PING_TIMEOUT_SEC)
 }
 
+#[cfg(target_os = "linux")]
+fn is_virtual_linux_iface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "lo"
+        || [
+            "tun",
+            "utun",
+            "wg",
+            "tailscale",
+            "docker",
+            "veth",
+            "br-",
+            "mihomo",
+            "meta",
+            "clash",
+            "singbox",
+            "xray",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+#[cfg(target_os = "linux")]
+fn physical_default_interface(routes: &str) -> Option<&str> {
+    routes.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        while let Some(word) = words.next() {
+            if word == "dev" {
+                return words.next().filter(|name| {
+                    !is_virtual_linux_iface_name(name)
+                        && !std::path::Path::new(&format!("/sys/devices/virtual/net/{name}"))
+                            .exists()
+                });
+            }
+        }
+        None
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_physical_ifindex() -> Option<u32> {
+    let output = std::process::Command::new("ip")
+        .args(["-o", "route", "show", "default"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let routes = String::from_utf8_lossy(&output.stdout);
+    let name = physical_default_interface(&routes)?;
+    let c_name = std::ffi::CString::new(name).ok()?;
+    let index = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+    (index != 0).then_some(index)
+}
+
 #[cfg(target_os = "macos")]
 fn resolve_physical_ifindex() -> Option<u32> {
     let out = std::process::Command::new("route")
@@ -56,32 +110,96 @@ fn resolve_physical_ifindex() -> Option<u32> {
     (idx != 0).then_some(idx)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn resolve_physical_ifindex() -> Option<u32> {
+    aurestream_platform_tun::windows_physical_ifindex()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn resolve_physical_ifindex() -> Option<u32> {
     None
 }
 
-#[cfg(target_os = "macos")]
-fn bind_socket_to_ifindex(socket: &TcpSocket, addr: SocketAddr, ifindex: u32) {
+#[cfg(target_os = "linux")]
+fn bind_socket_to_ifindex(
+    socket: &TcpSocket,
+    _addr: SocketAddr,
+    ifindex: u32,
+) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
-    let fd = socket.as_raw_fd();
+    let mut name = [0i8; libc::IF_NAMESIZE];
+    if unsafe { libc::if_indextoname(ifindex, name.as_mut_ptr()) }.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let len = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+        .to_bytes_with_nul()
+        .len();
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_BINDTODEVICE,
+            name.as_ptr().cast(),
+            len as libc::socklen_t,
+        )
+    };
+    if result == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn bind_socket_to_ifindex(
+    socket: &TcpSocket,
+    addr: SocketAddr,
+    ifindex: u32,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
     let (level, opt) = match addr {
         SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_BOUND_IF),
         SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF),
     };
-    unsafe {
+    let result = unsafe {
         libc::setsockopt(
-            fd,
+            socket.as_raw_fd(),
             level,
             opt,
             &ifindex as *const u32 as *const libc::c_void,
             std::mem::size_of::<u32>() as libc::socklen_t,
-        );
+        )
+    };
+    if result == -1 {
+        return Err(std::io::Error::last_os_error());
     }
+    Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
-fn bind_socket_to_ifindex(_socket: &TcpSocket, _addr: SocketAddr, _ifindex: u32) {}
+#[cfg(target_os = "windows")]
+fn bind_socket_to_ifindex(
+    socket: &TcpSocket,
+    addr: SocketAddr,
+    ifindex: u32,
+) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    aurestream_platform_tun::windows_bind_socket_to_ifindex(
+        socket.as_raw_socket() as usize,
+        addr.is_ipv6(),
+        ifindex,
+    )
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn bind_socket_to_ifindex(
+    _socket: &TcpSocket,
+    _addr: SocketAddr,
+    _ifindex: u32,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "physical network interface binding is not supported",
+    ))
+}
 
 async fn connect_addr(addr: SocketAddr, bind_ifindex: Option<u32>) -> std::io::Result<TcpStream> {
     let Some(ifindex) = bind_ifindex else {
@@ -91,7 +209,7 @@ async fn connect_addr(addr: SocketAddr, bind_ifindex: Option<u32>) -> std::io::R
         SocketAddr::V4(_) => TcpSocket::new_v4()?,
         SocketAddr::V6(_) => TcpSocket::new_v6()?,
     };
-    bind_socket_to_ifindex(&socket, addr, ifindex);
+    bind_socket_to_ifindex(&socket, addr, ifindex)?;
     socket.connect(addr).await
 }
 
@@ -108,11 +226,17 @@ async fn probe_tcp(
     if port == 0 {
         return Err("invalid_port".into());
     }
-    let addr = timeout(limit, lookup_host((host, port)))
+    let addrs: Vec<SocketAddr> = timeout(limit, lookup_host((host, port)))
         .await
         .map_err(|_| "timeout".to_string())?
         .map_err(|e| e.to_string())?
-        .next()
+        .collect();
+    // Prefer IPv4 first so binding to an IPv4 physical uplink doesn't fail on an AAAA-first DNS reply.
+    let addr = addrs
+        .iter()
+        .copied()
+        .find(SocketAddr::is_ipv4)
+        .or_else(|| addrs.first().copied())
         .ok_or_else(|| "no_address".to_string())?;
 
     let start = Instant::now();
@@ -139,9 +263,11 @@ pub async fn ping_nodes(
 
     let snap = subs.snapshot()?;
     let limit = Duration::from_secs(u64::from(normalize_timeout_sec(timeout_sec)));
-    // shortcut: Linux/Windows TUN TCP probes still route through TUN; bind SO_BINDTODEVICE/IP_UNICAST_IF when needed.
     let bind_ifindex = if engine.capture_mode() == CaptureMode::Tun {
-        resolve_physical_ifindex()
+        Some(
+            resolve_physical_ifindex()
+                .ok_or("无法找到物理出口网卡，不能进行直连 TCP 测速".to_string())?,
+        )
     } else {
         None
     };
@@ -197,6 +323,32 @@ pub async fn ping_nodes(
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn physical_default_skips_tun_routes() {
+        let routes = "default dev utun233 scope link\ndefault dev Mihomo scope link\ndefault via 10.0.0.1 dev ens160 proto dhcp metric 100\n";
+        assert_eq!(physical_default_interface(routes), Some("ens160"));
+        assert_eq!(physical_default_interface("default dev utun233\n"), None);
+        assert!(is_virtual_linux_iface_name("Mihomo"));
+        assert!(is_virtual_linux_iface_name("utun233"));
+        assert!(!is_virtual_linux_iface_name("ens160"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn bound_tcp_probe_connects_via_selected_interface() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let lo = std::ffi::CString::new("lo").unwrap();
+        let index = unsafe { libc::if_nametoindex(lo.as_ptr()) };
+        assert_ne!(index, 0);
+
+        let delay = probe_tcp("127.0.0.1", port, Duration::from_secs(2), Some(index))
+            .await
+            .unwrap();
+        assert!(delay >= 1);
+    }
 
     #[test]
     fn timeout_defaults_and_clamps() {

@@ -252,5 +252,19 @@ pub fn linux_helper_main(args: &[String]) -> i32 {
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(target_os = "windows")]
+pub fn windows_physical_ifindex() -> Option<u32> {
+    windows::outbound_if::resolve_physical_ifindex()
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_bind_socket_to_ifindex(
+    raw_socket: usize,
+    is_v6: bool,
+    ifindex: u32,
+) -> std::io::Result<()> {
+    windows::outbound_if::bind_socket_to_ifindex(raw_socket, is_v6, ifindex)
+}
+
 #[cfg(target_os = "macos")]
 mod macos;

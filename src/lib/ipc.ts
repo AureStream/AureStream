@@ -101,6 +101,8 @@ export type NodeInfo = {
   tag: string;
   name: string;
   protocol: string;
+  /** Transport network from Xray `streamSettings.network` (e.g. `ws`, `xhttp`, `grpc`). */
+  transport?: string;
   /** Server host for TCP latency probe. */
   server?: string;
   /** Server port for TCP latency probe. */
@@ -114,7 +116,7 @@ export type NodePingResult = {
   error?: string;
 };
 
-/** Real proxy RTT batch probe via libXray `pingBatch`; rejects if core is running or IPC fails. */
+/** Direct TCP connect latency for node server endpoints, including while connected. */
 export async function pingNodes(
   nodeIds: string[],
   timeoutSec?: number,

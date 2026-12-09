@@ -7,7 +7,7 @@
 
 mod dns;
 mod elevate;
-mod outbound_if;
+pub(crate) mod outbound_if;
 pub mod scm;
 pub mod service;
 

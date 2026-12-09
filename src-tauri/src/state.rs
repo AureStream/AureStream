@@ -26,6 +26,8 @@ pub struct NodeInfo {
     pub name: String,
     #[serde(default)]
     pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     #[serde(default)]
     pub server: String,
     #[serde(default)]
@@ -39,6 +41,7 @@ impl From<&ParsedNode> for NodeInfo {
             tag: node.name.clone(),
             name: node.name.clone(),
             protocol: node.protocol.clone(),
+            transport: node.transport.clone(),
             server: node.server.clone(),
             port: node.port,
         }

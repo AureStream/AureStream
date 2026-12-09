@@ -4,7 +4,7 @@
  * Values: `> 0` = ms, `-1` = timeout/unreachable, `undefined` = not measured.
  */
 
-const STORAGE_KEY = "aurestream.node-latencies.v1"
+const STORAGE_KEY = "aurestream.node-latencies.v2"
 
 const cache = new Map<string, number>()
 let hydrated = false

@@ -11,6 +11,8 @@ pub struct ParsedNode {
     pub id: String,
     pub name: String,
     pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     pub server: String,
     pub port: u16,
     pub outbound_json: Value,
@@ -27,6 +29,7 @@ impl ParsedNode {
             .ok_or_else(|| EngineError::config("outbound missing protocol"))?
             .to_ascii_lowercase();
 
+        let transport = extract_transport(&outbound, &protocol);
         let (server, port) = extract_server_port(&outbound);
         let raw_tag = outbound
             .get("tag")
@@ -48,11 +51,25 @@ impl ParsedNode {
             id,
             name,
             protocol,
+            transport,
             server,
             port,
             outbound_json: outbound,
         })
     }
+}
+
+fn extract_transport(outbound: &Value, protocol: &str) -> Option<String> {
+    let network = outbound
+        .get("streamSettings")
+        .and_then(|s| s.get("network"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_ascii_lowercase();
+    if network.is_empty() || network == protocol {
+        return None;
+    }
+    Some(network)
 }
 
 fn extract_server_port(outbound: &Value) -> (String, u16) {
@@ -178,5 +195,35 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(a.len(), 16);
+    }
+
+    #[test]
+    fn extracts_transport_from_stream_settings() {
+        let ws = ParsedNode::from_outbound(json!({
+            "tag": "V-WS",
+            "protocol": "vless",
+            "settings": { "vnext": [{ "address": "v.example.com", "port": 443 }] },
+            "streamSettings": { "network": "WS" }
+        }))
+        .unwrap();
+        assert_eq!(ws.transport.as_deref(), Some("ws"));
+
+        let xhttp = ParsedNode::from_outbound(json!({
+            "tag": "V-XHTTP",
+            "protocol": "vless",
+            "settings": { "vnext": [{ "address": "v.example.com", "port": 443 }] },
+            "streamSettings": { "network": "xhttp" }
+        }))
+        .unwrap();
+        assert_eq!(xhttp.transport.as_deref(), Some("xhttp"));
+
+        let same_as_proto = ParsedNode::from_outbound(json!({
+            "tag": "H1",
+            "protocol": "hysteria",
+            "settings": { "address": "h.example.com", "port": 443 },
+            "streamSettings": { "network": "hysteria" }
+        }))
+        .unwrap();
+        assert_eq!(same_as_proto.transport, None);
     }
 }

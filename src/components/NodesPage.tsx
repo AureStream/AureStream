@@ -35,6 +35,16 @@ function nextSort(sortBy: SortBy): SortBy {
   return "name"
 }
 
+function formatProtocolLabel(node: Pick<NodeInfo, "protocol" | "transport">): string {
+  const protocol = node.protocol.trim()
+  if (!protocol) return ""
+  const transport = node.transport?.trim()
+  if (!transport || transport.toLowerCase() === protocol.toLowerCase()) {
+    return protocol
+  }
+  return `${protocol}-${transport}`
+}
+
 export default function NodesPage() {
   const navigate = useNavigate()
   const { nodes, syncing } = useSubs()
@@ -87,7 +97,7 @@ export default function NodesPage() {
       }
       if (sortBy === "protocol") {
         return (
-          a.protocol.localeCompare(b.protocol, "zh-CN") ||
+          formatProtocolLabel(a).localeCompare(formatProtocolLabel(b), "zh-CN") ||
           a.name.localeCompare(b.name, "zh-CN")
         )
       }
@@ -193,6 +203,10 @@ export default function NodesPage() {
             {sortedNodes.map((node) => {
               const isSelected = isNodeSelected(node)
               const ping = latencies[nodeKey(node)] ?? latencies[node.tag]
+              const protocolLabel = formatProtocolLabel(node)
+              const subtitleTitle = [protocolLabel.toUpperCase(), node.server]
+                .filter(Boolean)
+                .join(" · ")
               return (
                 <button
                   type="button"
@@ -222,9 +236,18 @@ export default function NodesPage() {
                     >
                       {node.name}
                     </p>
-                    {node.server ? (
-                      <p className="mt-0.5 truncate text-[11px] font-medium text-[#9aa0a6]">
-                        {node.server}
+                    {protocolLabel || node.server ? (
+                      <p
+                        className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] font-medium text-[#9aa0a6]"
+                        title={subtitleTitle}
+                      >
+                        {protocolLabel ? (
+                          <span className="shrink-0 font-semibold uppercase text-[var(--auth-accent)]">
+                            {protocolLabel}
+                          </span>
+                        ) : null}
+                        {protocolLabel && node.server ? <span aria-hidden="true">·</span> : null}
+                        {node.server ? <span className="truncate">{node.server}</span> : null}
                       </p>
                     ) : null}
                   </div>
