@@ -11,7 +11,7 @@ interface MobileTopBarProps {
 
 /** Shared top-bar icon button style. */
 export const topBarIconBtnClass = cn(
-  "flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl",
+  "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg",
   "text-[#8b93a0] transition-colors hover:bg-[#f1f2f4] hover:text-[#1a1d21]",
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--auth-accent)]/40",
   "dark:text-muted-foreground dark:hover:bg-muted dark:hover:text-foreground",
@@ -38,7 +38,7 @@ export default function MobileTopBar({ onBack, title, left, right }: MobileTopBa
   }, [onBack])
 
   return (
-    <div className="sticky top-0 z-20 flex h-12 shrink-0 items-center bg-transparent px-2">
+    <div className="sticky top-0 z-20 flex h-10 shrink-0 items-center bg-white/95 px-2 backdrop-blur-sm dark:bg-background/95">
       <div
         className="relative z-30 flex min-w-0 flex-1 items-center justify-start gap-1"
         style={noDragStyle}

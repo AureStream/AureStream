@@ -29,12 +29,6 @@ const PrefIcons = {
       <path d="M2 12h20" />
     </svg>
   ),
-  Ipv6: () => (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M4 7h4v10H4zM10 7h2l3 10h-2.2l-.5-1.8H11l-.5 1.8H8.3L11.3 7zM18 7h2v10h-2z" />
-      <path d="M11.3 13.2h2.4" />
-    </svg>
-  ),
   Settings: () => (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
@@ -72,8 +66,6 @@ export default function HomePage() {
   const [smartRouting, setSmartRouting] = useState(true)
   const [enableTun, setEnableTun] = useState(false)
   const [appVersion, setAppVersion] = useState("")
-  // IPv6 not wired yet — keep visible but disabled off.
-  const enableIpv6 = false
 
   useEffect(() => {
     const prefs = loadProxyPrefs()
@@ -207,10 +199,10 @@ export default function HomePage() {
         <section className="shrink-0 rounded-[1.15rem] bg-[#f1f2f4] px-4 py-3.5 dark:bg-muted">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-[#6b7280]">使用流量</p>
+              <p className="text-xs font-medium text-[#6b7280]">剩余流量</p>
               <div className="mt-1 flex items-baseline gap-1">
                 <span className="text-[1.5rem] font-bold tracking-tight text-[#1a1d21] tabular-nums dark:text-foreground">
-                  {usedGB}
+                  {remainingGB}
                 </span>
                 <span className="text-xs font-semibold text-[#9aa0a6]">GB</span>
               </div>
@@ -249,11 +241,11 @@ export default function HomePage() {
               {/* Label + value stay inside the semicircle under the arc */}
               <div className="pointer-events-none absolute inset-x-[10%] bottom-[4px] flex flex-col items-center">
                 <span className="text-[10px] font-semibold leading-none text-[#6b7280]">
-                  剩余流量
+                  已用流量
                 </span>
                 <div className="mt-1 flex items-baseline gap-0.5 leading-none">
                   <span className="text-[13px] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
-                    {remainingGB}
+                    {usedGB}
                   </span>
                   <span className="text-[9px] font-semibold text-[#9aa0a6]">GB</span>
                 </div>
@@ -407,7 +399,7 @@ export default function HomePage() {
                 </svg>
               </button>
             ) : (
-              <div className="grid h-full w-full max-w-[300px] grid-cols-3 content-center gap-1">
+              <div className="grid h-full w-full max-w-[220px] grid-cols-2 content-center gap-4">
                 <label className="flex min-w-0 cursor-pointer select-none flex-col items-center justify-center gap-1.5 px-0.5">
                   <span className="flex min-w-0 items-center justify-center gap-1 text-[11px] font-semibold leading-tight text-[#6b7280]">
                     <span className="shrink-0 text-[var(--auth-accent)]">
@@ -440,21 +432,6 @@ export default function HomePage() {
                     disabled={prefsDisabled}
                     onCheckedChange={handleToggleTun}
                     aria-label="虚拟网卡"
-                  />
-                </label>
-
-                <label className="flex min-w-0 cursor-not-allowed select-none flex-col items-center justify-center gap-1.5 px-0.5 opacity-45">
-                  <span className="flex min-w-0 items-center justify-center gap-1 text-[11px] font-semibold leading-tight text-[#6b7280]">
-                    <span className="shrink-0 text-[var(--auth-accent)]">
-                      <PrefIcons.Ipv6 />
-                    </span>
-                    <span className="truncate">IPv6</span>
-                  </span>
-                  <Switch
-                    size="sm"
-                    checked={enableIpv6}
-                    disabled
-                    aria-label="IPv6（暂不可用）"
                   />
                 </label>
               </div>

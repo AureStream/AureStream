@@ -158,39 +158,39 @@ export default function SettingsPage() {
   }
 
   const modeOptions: { id: AutoConnectMode; label: string; desc: string }[] = [
-    { id: "last", label: "上次使用", desc: "使用上一次连接成功的代理模式" },
-    { id: "system", label: "系统代理", desc: "仅配置系统 HTTP / SOCKS5 代理" },
-    { id: "tun", label: "虚拟网卡 (TUN)", desc: "接管全局网络流量，代理更彻底" },
+    { id: "last", label: "上次使用", desc: "沿用上次模式" },
+    { id: "system", label: "系统代理", desc: "HTTP/SOCKS5" },
+    { id: "tun", label: "虚拟网卡", desc: "全局 TUN 接管" },
   ]
 
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-white animate-fade-in dark:bg-background">
       <MobileTopBar onBack={() => navigate(-1)} title="通用设置" />
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-6 pt-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-4 pt-1">
         {loading || !settings ? (
           <div className="flex flex-1 items-center justify-center text-sm text-[#9aa0a6]">
             正在加载设置…
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-3">
             {/* Section 1: Auto-connect */}
-            <div className="flex flex-col gap-2">
-              <span className="px-1 text-[12px] font-semibold text-[#8b93a0] uppercase tracking-wider">
+            <div className="flex flex-col gap-1.5">
+              <span className="px-1 text-[11px] font-semibold text-[#8b93a0] uppercase tracking-wider">
                 自动代理连接
               </span>
-              <div className="overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-white shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
+              <div className="overflow-hidden rounded-[1.1rem] border border-[#eceef1] bg-white shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
                 {/* Auto-connect switch row */}
-                <div className="flex items-center justify-between gap-3 px-4 py-3.5 border-b border-[#f1f2f4] dark:border-border/60">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-3 px-3.5 py-3 border-b border-[#f1f2f4] dark:border-border/60">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]">
                       <Icons.Zap />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[14px] font-bold text-[#1a1d21] dark:text-foreground">
+                      <div className="text-[13px] font-bold text-[#1a1d21] dark:text-foreground">
                         启动时自动连接
                       </div>
-                      <div className="text-[12px] font-medium text-[#8b93a0]">
+                      <div className="text-[11px] font-medium text-[#8b93a0]">
                         应用启动后自动连接上次节点与代理
                       </div>
                     </div>
@@ -203,12 +203,12 @@ export default function SettingsPage() {
                   />
                 </div>
 
-                {/* Auto-connect mode selector */}
-                <div className="px-4 py-3.5">
-                  <div className="mb-2 text-[13px] font-semibold text-[#1a1d21] dark:text-foreground">
+                {/* Auto-connect mode segmented selector */}
+                <div className="px-3.5 py-3">
+                  <div className="mb-2 text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
                     自动连接模式
                   </div>
-                  <div className="flex flex-col gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {modeOptions.map((opt) => {
                       const selected = settings.autoConnectMode === opt.id
                       return (
@@ -218,25 +218,16 @@ export default function SettingsPage() {
                           disabled={saving}
                           onClick={() => void handleUpdate({ autoConnectMode: opt.id })}
                           className={cn(
-                            "flex items-center justify-between rounded-xl p-2.5 text-left transition-all cursor-pointer",
+                            "flex flex-col items-center justify-center rounded-xl px-1.5 py-2 text-center transition-all cursor-pointer",
                             selected
                               ? "bg-[var(--auth-accent)]/10 text-[var(--auth-accent)] ring-1 ring-[var(--auth-accent)]/30"
                               : "bg-[#f7f8fa] hover:bg-[#f1f2f4] text-[#1a1d21] dark:bg-muted/50 dark:hover:bg-muted dark:text-foreground",
                           )}
                         >
-                          <div className="min-w-0 flex-1 pr-2">
-                            <div className="text-[13px] font-bold leading-tight">{opt.label}</div>
-                            <div className="mt-0.5 text-[11px] font-medium text-[#8b93a0]">
-                              {opt.desc}
-                            </div>
+                          <div className="text-[12px] font-bold leading-tight">{opt.label}</div>
+                          <div className="mt-0.5 text-[10px] font-medium text-[#8b93a0] truncate max-w-full">
+                            {opt.desc}
                           </div>
-                          {selected ? (
-                            <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--auth-accent)] text-white">
-                              <Icons.Check />
-                            </div>
-                          ) : (
-                            <div className="h-5 w-5 shrink-0 rounded-full border border-[#d5d9de] dark:border-border" />
-                          )}
                         </button>
                       )
                     })}
@@ -245,29 +236,29 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {/* Section 3: TUN Helper Management */}
-            <div className="flex flex-col gap-2">
-              <span className="px-1 text-[12px] font-semibold text-[#8b93a0] uppercase tracking-wider">
+            {/* Section 2: TUN Helper Management */}
+            <div className="flex flex-col gap-1.5">
+              <span className="px-1 text-[11px] font-semibold text-[#8b93a0] uppercase tracking-wider">
                 虚拟网卡状态
               </span>
-              <div className="overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-white p-4 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
+              <div className="overflow-hidden rounded-[1.1rem] border border-[#eceef1] bg-white p-3.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]">
                       <Icons.Shield />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[14px] font-bold text-[#1a1d21] dark:text-foreground">
+                      <div className="text-[13px] font-bold text-[#1a1d21] dark:text-foreground">
                         特权网卡组件
                       </div>
-                      <div className="text-[12px] font-medium text-[#8b93a0]">
+                      <div className="text-[11px] font-medium text-[#8b93a0]">
                         {tunHelperReady ? "组件已正确安装就绪" : "未检测到已安装的特权组件"}
                       </div>
                     </div>
                   </div>
                   <span
                     className={cn(
-                      "inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
+                      "inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
                       tunHelperReady
                         ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                         : "bg-amber-500/10 text-amber-600 dark:text-amber-400",
@@ -282,7 +273,7 @@ export default function SettingsPage() {
                     type="button"
                     onClick={() => void handleUninstallHelper()}
                     disabled={uninstallingHelper}
-                    className="mt-3.5 h-9 w-full cursor-pointer rounded-full border border-[#eceef1] bg-white text-[13px] font-semibold text-[#6b7280] transition-all hover:bg-[#f8f9fb] active:scale-[0.98] disabled:opacity-60 dark:border-border dark:bg-card dark:text-muted-foreground"
+                    className="mt-2.5 h-8 w-full cursor-pointer rounded-full border border-[#eceef1] bg-white text-[12px] font-semibold text-[#6b7280] transition-all hover:bg-[#f8f9fb] active:scale-[0.98] disabled:opacity-60 dark:border-border dark:bg-card dark:text-muted-foreground"
                   >
                     {uninstallingHelper ? "卸载中…" : "卸载虚拟网卡特权组件"}
                   </button>
@@ -290,22 +281,22 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {/* Section 4: About & Updates */}
-            <div className="flex flex-col gap-2">
-              <div className="px-1 text-[12px] font-bold tracking-wider text-[#9aa0a6] uppercase">
+            {/* Section 3: About & Updates */}
+            <div className="flex flex-col gap-1.5">
+              <div className="px-1 text-[11px] font-bold tracking-wider text-[#9aa0a6] uppercase">
                 关于与更新
               </div>
-              <div className="rounded-2xl border border-[#eceef1] bg-white p-4 shadow-[0_2px_8px_rgba(0,0,0,0.02)] dark:border-border dark:bg-card">
+              <div className="rounded-[1.1rem] border border-[#eceef1] bg-white p-3.5 shadow-[0_2px_8px_rgba(0,0,0,0.02)] dark:border-border dark:bg-card">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]">
                       <Info className="size-4" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[14px] font-bold text-[#1a1d21] dark:text-foreground">
+                      <div className="text-[13px] font-bold text-[#1a1d21] dark:text-foreground">
                         客户端版本
                       </div>
-                      <div className="text-[12px] font-medium text-[#8b93a0]">
+                      <div className="text-[11px] font-medium text-[#8b93a0]">
                         {appVersion}
                       </div>
                     </div>
@@ -320,7 +311,7 @@ export default function SettingsPage() {
                       }
                       disabled={updater.isChecking}
                       className={cn(
-                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-60",
+                        "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-60",
                         updater.availableUpdate
                           ? "border-[#118456]/30 bg-[#e9f8f0] text-[#118456] dark:bg-[#12382b] dark:text-[#5dd39e]"
                           : "border-border bg-white text-[var(--auth-accent)] hover:bg-muted dark:bg-card",

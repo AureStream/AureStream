@@ -146,16 +146,16 @@ export default function ProfilePage() {
     <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#fafbfc] animate-fade-in dark:bg-background">
       <MobileTopBar onBack={() => navigate("/")} title="个人中心" />
 
-      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-5 pb-9 pt-1">
-        <div className="flex flex-col gap-3.5">
+      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 pb-4 pt-1">
+        <div className="flex flex-col gap-2.5">
           {/* User Account Header Card */}
-          <section className="flex items-center gap-3.5 rounded-[1.25rem] border border-[#eceef1] bg-white p-4 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
-            <div className="relative h-13 w-13 shrink-0 overflow-hidden rounded-full border border-white/80 bg-[#f1f2f4] shadow-sm dark:border-border dark:bg-muted">
+          <section className="flex items-center gap-3 rounded-[1.1rem] border border-[#eceef1] bg-white px-3.5 py-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
+            <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-full border border-white/80 bg-[#f1f2f4] shadow-sm dark:border-border dark:bg-muted">
               <img src="/avatar.svg" alt="" className="h-full w-full object-cover" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <h2 className="truncate text-[1.1rem] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
+                <h2 className="truncate text-[15px] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
                   {displayName}
                 </h2>
                 <span
@@ -169,12 +169,12 @@ export default function ProfilePage() {
                   {hasSub ? "订阅有效" : "未激活订阅"}
                 </span>
               </div>
-              <p className="mt-0.5 truncate text-[13px] font-medium text-[#8b93a0]">{emailUser}</p>
+              <p className="truncate text-[12px] font-medium text-[#8b93a0]">{emailUser}</p>
             </div>
           </section>
 
           {/* Plan & Traffic Card */}
-          <section className="relative overflow-hidden rounded-[1.25rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4.5 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
+          <section className="relative overflow-hidden rounded-[1.1rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-3.5 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
             {/* Soft decorative glow */}
             <div
               aria-hidden
@@ -204,11 +204,11 @@ export default function ProfilePage() {
             </div>
 
             {/* Traffic metrics row */}
-            <div className="mt-4 grid grid-cols-3 gap-2 divide-x divide-[#f1f2f4] dark:divide-border/60 text-center">
+            <div className="mt-3 grid grid-cols-3 gap-2 divide-x divide-[#f1f2f4] dark:divide-border/60 text-center">
               <div className="px-1">
                 <div className="text-[11px] font-medium text-[#8b93a0]">已用流量</div>
-                <div className="mt-1 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.25rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
+                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
+                  <span className="text-[1.1rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
                     {usedGB}
                   </span>
                   <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
@@ -216,8 +216,8 @@ export default function ProfilePage() {
               </div>
               <div className="px-1">
                 <div className="text-[11px] font-medium text-[#8b93a0]">剩余流量</div>
-                <div className="mt-1 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.25rem] font-bold tabular-nums text-[var(--auth-accent)]">
+                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
+                  <span className="text-[1.1rem] font-bold tabular-nums text-[var(--auth-accent)]">
                     {remainingGB}
                   </span>
                   <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
@@ -225,8 +225,8 @@ export default function ProfilePage() {
               </div>
               <div className="px-1">
                 <div className="text-[11px] font-medium text-[#8b93a0]">总额度</div>
-                <div className="mt-1 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.25rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
+                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
+                  <span className="text-[1.1rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
                     {totalGB}
                   </span>
                   <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
@@ -235,27 +235,27 @@ export default function ProfilePage() {
             </div>
 
             {/* Remaining progress bar */}
-            <div className="mt-4.5">
-              <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[#8b93a0]">
+            <div className="mt-3">
+              <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[#8b93a0]">
                 <span>流量使用情况</span>
                 <span className="font-semibold text-[var(--auth-accent)] tabular-nums">
                   剩余 {hasSub ? `${remainingPercent.toFixed(0)}%` : "--"}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-[#e8eaef] dark:bg-background/60">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e8eaef] dark:bg-background/60">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#b8aeff] via-[var(--auth-accent)] to-[#4f3fe0] transition-all duration-500"
                   style={{ width: `${hasSub ? remainingPercent : 0}%` }}
                 />
               </div>
-              <div className="mt-2 text-right text-[11px] font-medium text-[#8b93a0]">
+              <div className="mt-1.5 text-right text-[11px] font-medium text-[#8b93a0]">
                 到期时间：{expireDateText}
               </div>
             </div>
           </section>
 
           {/* Details & Information Card */}
-          <section className="relative overflow-hidden rounded-[1.25rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4.5 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
+          <section className="relative overflow-hidden rounded-[1.1rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-3.5 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
             {/* Soft decorative glow */}
             <div
               aria-hidden
@@ -263,7 +263,7 @@ export default function ProfilePage() {
             />
 
             {/* Header row */}
-            <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center justify-between gap-2 mb-2">
               <div className="flex items-center gap-1.5">
                 <span className="size-2 rounded-full bg-[var(--auth-accent)]" />
                 <span className="text-[13px] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
@@ -277,8 +277,8 @@ export default function ProfilePage() {
 
             {/* Details list */}
             <div className="flex flex-col divide-y divide-[#f1f2f4] dark:divide-border/60">
-              <div className="flex items-center justify-between py-2.5">
-                <div className="flex items-center gap-2.5 text-[#1a1d21] dark:text-foreground">
+              <div className="flex items-center justify-between gap-2 py-2">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
                   <span className="text-[#8b93a0]">
                     <Icons.Package />
                   </span>
@@ -301,8 +301,8 @@ export default function ProfilePage() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between py-2.5">
-                <div className="flex items-center gap-2.5 text-[#1a1d21] dark:text-foreground">
+              <div className="flex items-center justify-between py-2">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
                   <span className="text-[#8b93a0]">
                     <Icons.Server />
                   </span>
@@ -313,8 +313,8 @@ export default function ProfilePage() {
                 </span>
               </div>
 
-              <div className="flex items-center justify-between py-2.5">
-                <div className="flex items-center gap-2.5 text-[#1a1d21] dark:text-foreground">
+              <div className="flex items-center justify-between py-2">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
                   <span className="text-[#8b93a0]">
                     <Icons.Info />
                   </span>
@@ -357,12 +357,12 @@ export default function ProfilePage() {
         </div>
 
         {/* Bottom Single Logout Button */}
-        <div className="mx-auto mt-5 w-full max-w-[340px] pb-2 pt-1">
+        <div className="mx-auto mt-3 w-full max-w-[340px]">
           <button
             type="button"
             onClick={() => void handleLogout()}
             disabled={authLoading}
-            className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#fce8e8] text-[14px] font-bold text-[#e11d48] transition-all hover:bg-[#fbd5d5] active:scale-[0.98] disabled:opacity-60 dark:bg-rose-950/40 dark:text-rose-400 dark:hover:bg-rose-950/60"
+            className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#fce8e8] text-[13px] font-bold text-[#e11d48] transition-all hover:bg-[#fbd5d5] active:scale-[0.98] disabled:opacity-60 dark:bg-rose-950/40 dark:text-rose-400 dark:hover:bg-rose-950/60"
           >
             <Icons.LogOut />
             <span>{authLoading ? "退出中…" : "退出当前账号"}</span>
