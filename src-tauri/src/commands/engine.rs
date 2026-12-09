@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -754,6 +755,28 @@ pub fn spawn_traffic_reporter(app: &AppHandle) {
     });
 }
 
+/// Wait until the TUN helper's listener is gone before another core binds the same port.
+async fn wait_for_local_port_release(port: u16, timeout: Duration) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match TcpListener::bind((PROXY_HOST, port)) {
+            Ok(listener) => {
+                drop(listener);
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "本地代理端口 {port} 未释放，请检查虚拟网卡 Helper 是否仍在运行"
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => return Err(format!("检查本地代理端口 {port} 失败: {e}")),
+        }
+    }
+}
+
 /// Idempotent teardown shared by IPC, tray, mode switches, failure handling and
 /// the health monitor.
 async fn cleanup_runtime(app: &AppHandle, engine_state: &EngineAppState) -> Result<(), String> {
@@ -790,10 +813,16 @@ async fn cleanup_runtime(app: &AppHandle, engine_state: &EngineAppState) -> Resu
     }
 
     if mode == CaptureMode::Tun {
-        if platform_tun::probe() != TunServiceState::NotInstalled {
-            if let Err(e) = platform_tun::stop_tun() {
-                errors.push(e.to_string());
+        match platform_tun::stop_tun() {
+            Ok(()) => {
+                if let Err(e) =
+                    wait_for_local_port_release(engine_state.socks_port, Duration::from_secs(5))
+                        .await
+                {
+                    errors.push(e);
+                }
             }
+            Err(e) => errors.push(e.to_string()),
         }
         if let Err(e) = engine_state.engine.finish_external_stop() {
             errors.push(e.to_string());
@@ -848,11 +877,9 @@ pub fn reconcile_stale_runtime(engine_state: &EngineAppState) {
 
     if persisted == Some(CaptureMode::Tun) || tun_running || marker_unreadable {
         log::info!("startup reconciling stale TUN runtime");
-        if platform_tun::probe() != TunServiceState::NotInstalled {
-            if let Err(e) = platform_tun::stop_tun() {
-                failed = true;
-                log::warn!("startup stale TUN cleanup failed: {e}");
-            }
+        if let Err(e) = platform_tun::stop_tun() {
+            failed = true;
+            log::warn!("startup stale TUN cleanup failed: {e}");
         }
     }
 
@@ -1490,6 +1517,32 @@ mod tests {
         );
         assert_eq!(engine.capture_mode(), CaptureMode::Off);
         assert!(!engine.runtime_session_path.exists());
+    }
+
+    #[tokio::test]
+    async fn waits_for_tun_listener_to_release_before_switching() {
+        let listener = TcpListener::bind((PROXY_HOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let releasing = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(listener);
+        });
+
+        wait_for_local_port_release(port, Duration::from_secs(1))
+            .await
+            .unwrap();
+        releasing.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn refuses_to_switch_when_tun_listener_stays_bound() {
+        let listener = TcpListener::bind((PROXY_HOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let error = wait_for_local_port_release(port, Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert!(error.contains("未释放"));
     }
 
     #[test]

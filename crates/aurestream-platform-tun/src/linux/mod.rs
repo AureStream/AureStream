@@ -19,15 +19,22 @@ const TRUSTED_LIBXRAY_PATHS: [&str; 3] = [
 const SOCKET_UNIT: &str = "/etc/systemd/system/aurestream-tun.socket";
 
 pub fn probe() -> TunServiceState {
-    if !helper_path().is_file()
-        || !TRUSTED_LIBXRAY_PATHS
-            .iter()
-            .any(|path| Path::new(path).is_file())
+    if !helper_path().is_file() {
+        return TunServiceState::NotInstalled;
+    }
+    // A previous helper may still be running even when the new libXray asset
+    // has not been installed. Keep it visible so startup cleanup can stop it.
+    let status = client::status();
+    if matches!(status.as_deref(), Ok("running")) {
+        return TunServiceState::Running;
+    }
+    if !TRUSTED_LIBXRAY_PATHS
+        .iter()
+        .any(|path| Path::new(path).is_file())
     {
         return TunServiceState::NotInstalled;
     }
-    match client::status() {
-        Ok(state) if state == "running" => TunServiceState::Running,
+    match status {
         Ok(_) => TunServiceState::Ready,
         Err(_) if control_plane_installed() => TunServiceState::Ready,
         Err(_) => TunServiceState::NotInstalled,
@@ -56,6 +63,15 @@ pub fn start_tun(
 ) -> Result<(), TunError> {
     if !helper_path().is_file() {
         return Err(not_installed_error());
+    }
+    if !TRUSTED_LIBXRAY_PATHS
+        .iter()
+        .any(|path| Path::new(path).is_file())
+    {
+        return Err(TunError::failed(
+            "libxray_missing",
+            "虚拟网卡组件版本过旧。请运行 scripts/install-linux-tun-helper.sh 安装当前 Helper 和 libXray.so。",
+        ));
     }
     if !control_plane_installed() {
         return Err(TunError::failed(
