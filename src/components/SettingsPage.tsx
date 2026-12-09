@@ -173,7 +173,7 @@ export default function SettingsPage() {
             正在加载设置…
           </div>
         ) : (
-          <div className="flex flex-1 flex-col justify-between gap-3">
+          <div className="flex flex-col gap-4">
             {/* Section 1: Auto-connect */}
             <div className="flex flex-col gap-1.5">
               <span className="px-1 text-[11px] font-semibold text-[#8b93a0] uppercase tracking-wider">
@@ -181,7 +181,7 @@ export default function SettingsPage() {
               </span>
               <div className="overflow-hidden rounded-[1.1rem] border border-[#eceef1] bg-white shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
                 {/* Auto-connect switch row */}
-                <div className="flex items-center justify-between gap-3 px-3.5 py-3 border-b border-[#f1f2f4] dark:border-border/60">
+                <div className="flex items-center justify-between gap-3 px-4 py-3.5 border-b border-[#f1f2f4] dark:border-border/60">
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]">
                       <Icons.Zap />
@@ -204,11 +204,11 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Auto-connect mode segmented selector */}
-                <div className="px-3.5 py-3">
-                  <div className="mb-2 text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
+                <div className="px-4 py-3.5">
+                  <div className="mb-2.5 text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
                     自动连接模式
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-3 gap-2">
                     {modeOptions.map((opt) => {
                       const selected = settings.autoConnectMode === opt.id
                       return (
@@ -218,7 +218,7 @@ export default function SettingsPage() {
                           disabled={saving}
                           onClick={() => void handleUpdate({ autoConnectMode: opt.id })}
                           className={cn(
-                            "flex flex-col items-center justify-center rounded-xl px-1.5 py-2 text-center transition-all cursor-pointer",
+                            "flex flex-col items-center justify-center rounded-xl px-1.5 py-2.5 text-center transition-all cursor-pointer",
                             selected
                               ? "bg-[var(--auth-accent)]/10 text-[var(--auth-accent)] ring-1 ring-[var(--auth-accent)]/30"
                               : "bg-[#f7f8fa] hover:bg-[#f1f2f4] text-[#1a1d21] dark:bg-muted/50 dark:hover:bg-muted dark:text-foreground",
@@ -241,7 +241,7 @@ export default function SettingsPage() {
               <span className="px-1 text-[11px] font-semibold text-[#8b93a0] uppercase tracking-wider">
                 虚拟网卡状态
               </span>
-              <div className="overflow-hidden rounded-[1.1rem] border border-[#eceef1] bg-white p-3.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
+              <div className="overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-white p-4 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]">
@@ -273,7 +273,7 @@ export default function SettingsPage() {
                     type="button"
                     onClick={() => void handleUninstallHelper()}
                     disabled={uninstallingHelper}
-                    className="mt-2.5 h-8 w-full cursor-pointer rounded-full border border-[#eceef1] bg-white text-[12px] font-semibold text-[#6b7280] transition-all hover:bg-[#f8f9fb] active:scale-[0.98] disabled:opacity-60 dark:border-border dark:bg-card dark:text-muted-foreground"
+                    className="mt-3.5 h-9 w-full cursor-pointer rounded-full border border-[#eceef1] bg-white text-[12px] font-semibold text-[#6b7280] transition-all hover:bg-[#f8f9fb] active:scale-[0.98] disabled:opacity-60 dark:border-border dark:bg-card dark:text-muted-foreground"
                   >
                     {uninstallingHelper ? "卸载中…" : "卸载虚拟网卡特权组件"}
                   </button>
@@ -286,7 +286,7 @@ export default function SettingsPage() {
               <div className="px-1 text-[11px] font-bold tracking-wider text-[#9aa0a6] uppercase">
                 关于与更新
               </div>
-              <div className="rounded-[1.1rem] border border-[#eceef1] bg-white p-3.5 shadow-[0_2px_8px_rgba(0,0,0,0.02)] dark:border-border dark:bg-card">
+              <div className="rounded-[1.15rem] border border-[#eceef1] bg-white p-4 shadow-[0_2px_8px_rgba(0,0,0,0.02)] dark:border-border dark:bg-card">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]">

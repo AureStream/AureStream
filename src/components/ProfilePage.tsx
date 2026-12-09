@@ -146,10 +146,11 @@ export default function ProfilePage() {
     <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#fafbfc] animate-fade-in dark:bg-background">
       <MobileTopBar onBack={() => navigate("/")} title="个人中心" />
 
-      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 pb-5 pt-2">
-        {/* User Account Header Card */}
-          <section className="flex items-center gap-3 rounded-[1.1rem] border border-[#eceef1] bg-white px-3.5 py-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
-            <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-full border border-white/80 bg-[#f1f2f4] shadow-sm dark:border-border dark:bg-muted">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-5 pt-2">
+        <div className="flex flex-col gap-3.5">
+          {/* User Account Header Card */}
+          <section className="flex items-center gap-3 rounded-[1.15rem] border border-[#eceef1] bg-white px-4 py-3 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
+            <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-full border border-white/80 bg-[#f1f2f4] shadow-sm dark:border-border dark:bg-muted">
               <img src="/avatar.svg" alt="" className="h-full w-full object-cover" />
             </div>
             <div className="min-w-0 flex-1">
@@ -173,7 +174,7 @@ export default function ProfilePage() {
           </section>
 
           {/* Plan & Traffic Card */}
-          <section className="relative overflow-hidden rounded-[1.1rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-3.5 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
+          <section className="relative overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
             {/* Soft decorative glow */}
             <div
               aria-hidden
@@ -254,7 +255,7 @@ export default function ProfilePage() {
           </section>
 
           {/* Details & Information Card */}
-          <section className="relative overflow-hidden rounded-[1.1rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-3.5 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
+          <section className="relative overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
             {/* Soft decorative glow */}
             <div
               aria-hidden
@@ -353,14 +354,15 @@ export default function ProfilePage() {
               </div>
             </div>
           </section>
+        </div>
 
         {/* Bottom Single Logout Button */}
-        <div className="mx-auto w-full max-w-[340px]">
+        <div className="mx-auto mt-auto w-full max-w-[340px] pt-4">
           <button
             type="button"
             onClick={() => void handleLogout()}
             disabled={authLoading}
-            className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#fce8e8] text-[13px] font-bold text-[#e11d48] transition-all hover:bg-[#fbd5d5] active:scale-[0.98] disabled:opacity-60 dark:bg-rose-950/40 dark:text-rose-400 dark:hover:bg-rose-950/60"
+            className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#fce8e8] text-[14px] font-bold text-[#e11d48] transition-all hover:bg-[#fbd5d5] active:scale-[0.98] disabled:opacity-60 dark:bg-rose-950/40 dark:text-rose-400 dark:hover:bg-rose-950/60"
           >
             <Icons.LogOut />
             <span>{authLoading ? "退出中…" : "退出当前账号"}</span>
