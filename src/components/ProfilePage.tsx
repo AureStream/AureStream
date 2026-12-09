@@ -59,14 +59,6 @@ const Icons = {
       <line x1="6" x2="6.01" y1="18" y2="18" />
     </svg>
   ),
-  Package: () => (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="m7.5 4.27 9 5.15" />
-      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-      <path d="m3.3 7 8.7 5 8.7-5" />
-      <path d="M12 22V12" />
-    </svg>
-  ),
   Info: () => (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <circle cx="12" cy="12" r="10" />
@@ -370,13 +362,13 @@ export default function ProfilePage() {
               <div className="flex items-center justify-between gap-2 py-2">
                 <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
                   <span className="text-[#8b93a0]">
-                    <Icons.Package />
+                    <Icons.Server />
                   </span>
-                  <span className="text-[13px] font-medium">订阅套餐</span>
+                  <span className="text-[13px] font-medium">可用节点</span>
                 </div>
-                <div className="flex items-center gap-2 min-w-0 justify-end">
-                  <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground truncate">
-                    {sub?.name || "未绑定"}
+                <div className="flex items-center gap-2">
+                  <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
+                    {nodes.length > 0 ? `${nodes.length} 个节点` : "暂无节点"}
                   </span>
                   <button
                     type="button"
@@ -389,18 +381,6 @@ export default function ProfilePage() {
                     <span>{isSyncBusy ? "同步中…" : "同步订阅"}</span>
                   </button>
                 </div>
-              </div>
-
-              <div className="flex items-center justify-between py-2">
-                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
-                  <span className="text-[#8b93a0]">
-                    <Icons.Server />
-                  </span>
-                  <span className="text-[13px] font-medium">可用节点</span>
-                </div>
-                <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
-                  {nodes.length > 0 ? `${nodes.length} 个节点` : "暂无节点"}
-                </span>
               </div>
 
               <div className="py-2">
