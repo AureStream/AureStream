@@ -27,6 +27,22 @@ async function downloadIfMissing(url: string, dest: string, force: boolean) {
   fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
 }
 
+function stageWindowsWintun() {
+  const rustTarget = process.env.AURESTREAM_RUST_TARGET?.trim();
+  const isArm64 = rustTarget
+    ? rustTarget.includes("aarch64")
+    : process.arch === "arm64";
+  const archTriple = isArm64
+    ? "aarch64-pc-windows-msvc"
+    : "x86_64-pc-windows-msvc";
+  const src = path.join(RESOURCES_DIR, `wintun-${archTriple}.dll`);
+  const dest = path.join(RESOURCES_DIR, "wintun.dll");
+  if (!fs.existsSync(src)) {
+    throw new Error(`Missing Windows Wintun DLL: ${src}`);
+  }
+  fs.copyFileSync(src, dest);
+}
+
 async function main() {
   const force = process.argv.includes("--force");
   fs.mkdirSync(path.dirname(CACHE_DIR), { recursive: true });
@@ -75,6 +91,9 @@ async function main() {
     path.join(RESOURCES_DIR, "geosite.dat"),
     force,
   );
+  if (process.platform === "win32") {
+    stageWindowsWintun();
+  }
   console.log(`Built ${outPath} and verified geo assets.`);
 }
 

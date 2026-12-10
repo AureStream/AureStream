@@ -97,6 +97,10 @@ fn resolve_bundled_core_path() -> Result<PathBuf, TunError> {
 
 fn resolve_asset_dir_for_core(core: &Path) -> Option<PathBuf> {
     let parent = core.parent()?;
+    let arch_wintun = match std::env::consts::ARCH {
+        "aarch64" => "wintun-aarch64-pc-windows-msvc.dll",
+        _ => "wintun-x86_64-pc-windows-msvc.dll",
+    };
     [
         parent.to_path_buf(),
         parent.join("resources"),
@@ -104,7 +108,7 @@ fn resolve_asset_dir_for_core(core: &Path) -> Option<PathBuf> {
         PathBuf::from("src-tauri/resources"),
     ]
     .into_iter()
-    .find(|dir| dir.join("wintun.dll").is_file())
+    .find(|dir| dir.join("wintun.dll").is_file() || dir.join(arch_wintun).is_file())
 }
 
 /// One-time UAC install / upgrade of the SCM service when needed.

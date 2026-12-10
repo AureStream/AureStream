@@ -73,8 +73,6 @@ jobs:
 
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-      APPIMAGE_EXTRACT_AND_RUN: "1"
-      NO_STRIP: "true"
 
     steps:
       - name: Checkout
@@ -97,10 +95,6 @@ jobs:
             rpm \
             xdg-utils
           sudo apt-get install -y libfuse2 || sudo apt-get install -y libfuse2t64
-
-      - name: Install NSIS and 7-Zip (Windows)
-        if: runner.os == 'Windows'
-        run: choco install nsis 7zip -y
 
       - name: Setup Node
         uses: actions/setup-node@v6
@@ -147,6 +141,8 @@ jobs:
         run: pnpm install --no-frozen-lockfile
 
       - name: Build libXray and download geo databases
+        env:
+          AURESTREAM_RUST_TARGET: ${{ matrix.rust_target }}
         run: pnpm build-libxray
 
       - name: Build Windows tun-service sidecar
@@ -202,44 +198,45 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          require_file() {
+            if [[ ! -f "$1" ]]; then
+              echo "::error::Missing required staged asset: $1"
+              exit 1
+            fi
+          }
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             lib="src-tauri/resources/libXray.dll"
             tun="src-tauri/binaries/tun-service-${{ matrix.rust_target }}.exe"
-            test -f "$lib"
-            test -f "$tun"
-            # wintun.dll required for Xray TUN on Windows
-            test -f src-tauri/resources/wintun.dll || test -f src-tauri/binaries/wintun.dll
-            ls -la "$lib" "$tun" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
-            ls -la src-tauri/resources/wintun.dll src-tauri/binaries/wintun.dll 2>/dev/null || true
+            wintun="src-tauri/resources/wintun.dll"
+            require_file "$lib"
+            require_file "$tun"
+            require_file "$wintun"
+            require_file "src-tauri/resources/geoip.dat"
+            require_file "src-tauri/resources/geosite.dat"
+            ls -la "$lib" "$tun" "$wintun" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
           elif [[ "${{ runner.os }}" == "macOS" ]]; then
             lib="src-tauri/resources/libXray.dylib"
-            test -f "$lib"
-            test -f src-tauri/resources/geoip.dat
-            test -f src-tauri/resources/geosite.dat
-            ls -la "$lib" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+            helper="src-tauri/target/helper/com.root.aurestream.helper"
+            require_file "$lib"
+            require_file "$helper"
+            require_file "src-tauri/resources/geoip.dat"
+            require_file "src-tauri/resources/geosite.dat"
+            ls -la "$lib" "$helper" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
           else
             lib="src-tauri/resources/libXray.so"
-            test -f "$lib"
-            test -f src-tauri/resources/geoip.dat
-            test -f src-tauri/resources/geosite.dat
-            ls -la "$lib" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+            helper="target/release/aurestream-tun-helper"
+            require_file "$lib"
+            require_file "$helper"
+            require_file "src-tauri/resources/geoip.dat"
+            require_file "src-tauri/resources/geosite.dat"
+            ls -la "$lib" "$helper" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
           fi
 
       - name: Check and test frontend + workspace crates
         run: |
           pnpm build
           pnpm test
-          cargo check --workspace --target ${{ matrix.rust_target }}
           cargo test --workspace --target ${{ matrix.rust_target }}
-      - name: Work around ldd crash on static Xray binary (Linux)
-        if: startsWith(matrix.os, 'ubuntu')
-        run: |
-          # aurestream-core (Xray-core) is a statically-linked Go binary.
-          # linuxdeploy runs `ldd` on every ELF in the AppDir; ldd exits 1 on
-          # static binaries and linuxdeploy throws. Wrap ldd for static ELFs.
-          sudo cp /usr/bin/ldd /usr/bin/ldd.orig
-          sudo cp scripts/ldd-static-safe.sh /usr/bin/ldd
-          sudo chmod +x /usr/bin/ldd
 
       - name: Build Tauri bundle
         uses: tauri-apps/tauri-action@v0
