@@ -8,8 +8,8 @@ import NodesPage from "@/components/NodesPage"
 import ProfilePage from "@/components/ProfilePage"
 import ForgotPasswordPage from "@/components/ForgotPasswordPage"
 import RegisterPage from "@/components/RegisterPage"
-import SettingsPage from "@/components/SettingsPage"
 import StartupLoadingScreen from "@/components/StartupLoadingScreen"
+import WindowTitleBar from "@/components/WindowTitleBar"
 import { AlertProvider } from "@/contexts/AlertContext"
 import { AuthProvider, useAuth } from "@/contexts/AuthContext"
 import { EngineProvider } from "@/contexts/EngineContext"
@@ -90,7 +90,6 @@ function AppRoutes() {
         <Route path="/" element={<HomePage />} />
         <Route path="/nodes" element={<NodesPage />} />
         <Route path="/profile" element={<ProfilePage />} />
-        <Route path="/settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
@@ -101,17 +100,20 @@ export default function App() {
   return (
     <ForceUpdateGate>
       <AlertProvider>
-        <AuthProvider>
-          <SubsProvider>
-            <EngineProvider>
-              <BrowserRouter>
-                <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-white dark:bg-background">
-                  <AppRoutes />
-                </div>
-              </BrowserRouter>
-            </EngineProvider>
-          </SubsProvider>
-        </AuthProvider>
+        <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-white dark:bg-background">
+          <WindowTitleBar />
+          <AuthProvider>
+            <SubsProvider>
+              <EngineProvider>
+                <BrowserRouter>
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                    <AppRoutes />
+                  </div>
+                </BrowserRouter>
+              </EngineProvider>
+            </SubsProvider>
+          </AuthProvider>
+        </div>
       </AlertProvider>
     </ForceUpdateGate>
   )

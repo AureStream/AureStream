@@ -99,9 +99,6 @@ export default function ForceUpdateGate({ children }: { children: ReactNode }) {
 
         if (available) {
           setUpdate(available)
-          if (options?.interactive) {
-            setIsModalOpen(true)
-          }
         }
         return available
       } catch (err) {

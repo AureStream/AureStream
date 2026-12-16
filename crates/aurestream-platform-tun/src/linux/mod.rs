@@ -11,22 +11,30 @@ use super::{not_installed_error, TunError, TunServiceState};
 use std::path::{Path, PathBuf};
 
 pub const HELPER_PATH: &str = "/usr/lib/AureStream/aurestream-tun-helper";
-const TRUSTED_CORE_PATHS: [&str; 2] = [
-    "/usr/lib/AureStream/aurestream-core",
-    "/usr/bin/aurestream-core",
+const TRUSTED_LIBXRAY_PATHS: [&str; 3] = [
+    "/usr/lib/AureStream/libXray.so",
+    "/usr/lib/AureStream/resources/libXray.so",
+    "/usr/lib/AureStream/resources/resources/libXray.so",
 ];
 const SOCKET_UNIT: &str = "/etc/systemd/system/aurestream-tun.socket";
 
 pub fn probe() -> TunServiceState {
-    if !helper_path().is_file()
-        || !TRUSTED_CORE_PATHS
-            .iter()
-            .any(|path| Path::new(path).is_file())
+    if !helper_path().is_file() {
+        return TunServiceState::NotInstalled;
+    }
+    // A previous helper may still be running even when the new libXray asset
+    // has not been installed. Keep it visible so startup cleanup can stop it.
+    let status = client::status();
+    if matches!(status.as_deref(), Ok("running")) {
+        return TunServiceState::Running;
+    }
+    if !TRUSTED_LIBXRAY_PATHS
+        .iter()
+        .any(|path| Path::new(path).is_file())
     {
         return TunServiceState::NotInstalled;
     }
-    match client::status() {
-        Ok(state) if state == "running" => TunServiceState::Running,
+    match status {
         Ok(_) => TunServiceState::Ready,
         Err(_) if control_plane_installed() => TunServiceState::Ready,
         Err(_) => TunServiceState::NotInstalled,
@@ -49,12 +57,21 @@ fn control_plane_installed() -> bool {
 
 pub fn start_tun(
     config_path: &Path,
-    _core_path: &Path,
+    _libxray_path: &Path,
     dns_hijack: &str,
     _asset_dir: Option<&Path>,
 ) -> Result<(), TunError> {
     if !helper_path().is_file() {
         return Err(not_installed_error());
+    }
+    if !TRUSTED_LIBXRAY_PATHS
+        .iter()
+        .any(|path| Path::new(path).is_file())
+    {
+        return Err(TunError::failed(
+            "libxray_missing",
+            "虚拟网卡组件版本过旧。请运行 scripts/install-linux-tun-helper.sh 安装当前 Helper 和 libXray.so。",
+        ));
     }
     if !control_plane_installed() {
         return Err(TunError::failed(
@@ -272,12 +289,5 @@ fn capture_original_dns(iface: &str) -> Result<String, String> {
 
 fn parse_api_port_from_config(path: &Path) -> Option<u16> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let arr = v.get("inbounds")?.as_array()?;
-    for ib in arr {
-        if ib.get("tag").and_then(|t| t.as_str()) == Some("api") {
-            return ib.get("port").and_then(|p| p.as_u64()).map(|p| p as u16);
-        }
-    }
-    None
+    crate::config_patch::parse_metrics_or_api_port(&raw)
 }

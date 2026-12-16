@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { useAlert } from "@/contexts/AlertContext";
+import { formatUnknownError, useAlert } from "@/contexts/AlertContext";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   onSubsUpdated,
@@ -69,7 +69,7 @@ function applyPayload(
 
 export function SubsProvider({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
-  const { showError, showInfo, showSuccess, showErrorFromUnknown } = useAlert();
+  const { showToast } = useAlert();
   const [remoteSubscriptions, setRemoteSubscriptions] = useState<SubSummary[]>([]);
   const [pendingTraffic, setPendingTraffic] = useState<PendingTraffic[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -94,7 +94,7 @@ export function SubsProvider({ children }: { children: ReactNode }) {
 
       if (!userRef.current) {
         if (interactive) {
-          showError("请先登录账号", "同步失败");
+          showToast({ message: "请先登录账号", kind: "error" });
         }
         return null;
       }
@@ -128,11 +128,11 @@ export function SubsProvider({ children }: { children: ReactNode }) {
           const subCount = payload.subscriptions?.length ?? 0;
           const nodeCount = payload.nodes?.length ?? 0;
           if (subCount === 0) {
-            showInfo("订阅已刷新，但未获取到有效订阅", "同步提示");
+            showToast({ message: "订阅已刷新，但未获取到有效订阅" });
           } else if (nodeCount === 0) {
-            showInfo(`已同步 ${subCount} 条订阅，但未解析到可用节点`, "同步提示");
+            showToast({ message: `已同步 ${subCount} 条订阅，但未解析到可用节点` });
           } else {
-            showSuccess(`订阅同步成功，已解析并保存 ${nodeCount} 个节点`, "同步成功");
+            showToast({ message: `订阅同步成功，已解析并保存 ${nodeCount} 个节点`, kind: "success" });
           }
         }
 
@@ -142,7 +142,7 @@ export function SubsProvider({ children }: { children: ReactNode }) {
         if (code === "invalid_token" || code === "not_authenticated") {
           void logout();
         } else if (interactive) {
-          showErrorFromUnknown(err, "同步订阅失败，请检查网络后重试", "同步失败");
+          showToast({ message: formatUnknownError(err, "同步订阅失败，请检查网络后重试"), kind: "error" });
         }
         return null;
       } finally {
@@ -150,7 +150,7 @@ export function SubsProvider({ children }: { children: ReactNode }) {
         setSyncing(false);
       }
     },
-    [logout, showError, showInfo, showSuccess, showErrorFromUnknown],
+    [logout, showToast],
   );
 
   // Event bus is the source of truth for updates (e.g. future multi-window).

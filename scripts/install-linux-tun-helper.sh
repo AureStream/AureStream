@@ -15,7 +15,7 @@ ROOT="${AURESTREAM_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 HELPER_SRC="$ROOT/crates/aurestream-platform-tun/linux-helper"
 HELPER_DST_DIR="/usr/lib/AureStream"
 HELPER_DST="$HELPER_DST_DIR/aurestream-tun-helper"
-CORE_DST="$HELPER_DST_DIR/aurestream-core"
+LIBXRAY_DST="$HELPER_DST_DIR/libXray.so"
 ASSET_SRC="$ROOT/src-tauri/resources"
 ASSET_DST="$HELPER_DST_DIR/resources"
 SOCKET_DST="/etc/systemd/system/aurestream-tun.socket"
@@ -39,34 +39,18 @@ for f in aurestream-tun.socket aurestream-tun.service com.root.aurestream.policy
 done
 for f in geoip.dat geosite.dat; do
   if [[ ! -f "$ASSET_SRC/$f" ]]; then
-    echo "missing $ASSET_SRC/$f; run pnpm download-binaries" >&2
+    echo "missing $ASSET_SRC/$f; run pnpm build-libxray" >&2
     exit 1
   fi
 done
 
-if [[ -n "${AURESTREAM_CORE_PATH:-}" ]]; then
-  CORE_SRC="$AURESTREAM_CORE_PATH"
+if [[ -n "${AURESTREAM_LIBXRAY_PATH:-}" ]]; then
+  LIBXRAY_SRC="$AURESTREAM_LIBXRAY_PATH"
 else
-  CORE_SRC=""
-  case "$(uname -m)" in
-    x86_64|amd64) CORE_TARGET="x86_64-unknown-linux-gnu" ;;
-    aarch64|arm64) CORE_TARGET="aarch64-unknown-linux-gnu" ;;
-    *) CORE_TARGET="" ;;
-  esac
-  for candidate in \
-    "$ROOT/src-tauri/binaries/aurestream-core-$CORE_TARGET" \
-    "$ROOT"/src-tauri/binaries/aurestream-core \
-    "$ROOT"/target/release/aurestream-core \
-    "$ROOT"/target/debug/aurestream-core
-  do
-    if [[ -f "$candidate" ]]; then
-      CORE_SRC="$candidate"
-      break
-    fi
-  done
+  LIBXRAY_SRC="$ASSET_SRC/libXray.so"
 fi
-if [[ -z "$CORE_SRC" || ! -f "$CORE_SRC" ]]; then
-  echo "missing aurestream-core; run pnpm download-binaries or set AURESTREAM_CORE_PATH" >&2
+if [[ -z "$LIBXRAY_SRC" || ! -f "$LIBXRAY_SRC" ]]; then
+  echo "missing libXray.so; run pnpm build-libxray or set AURESTREAM_LIBXRAY_PATH" >&2
   exit 1
 fi
 
@@ -85,7 +69,7 @@ run_as_root bash -c '
 set -euo pipefail
 install -d -m 755 "$1"
 install -o root -g root -m 755 "$2" "$3"
-install -o root -g root -m 755 "$4" "$5"
+install -o root -g root -m 644 "$4" "$5"
 install -d -m 755 "$6"
 install -m 644 "$7" "$8"
 install -m 644 "$9" "${10}"
@@ -112,7 +96,7 @@ fi
 ' _ \
   "$HELPER_DST_DIR" \
   "$HELPER_BIN" "$HELPER_DST" \
-  "$CORE_SRC" "$CORE_DST" \
+  "$LIBXRAY_SRC" "$LIBXRAY_DST" \
   "$(dirname "$SOCKET_DST")" "$HELPER_SRC/aurestream-tun.socket" "$SOCKET_DST" \
   "$HELPER_SRC/aurestream-tun.service" "$SERVICE_DST" \
   "$(dirname "$POLICY_DST")" "$HELPER_SRC/com.root.aurestream.policy" "$POLICY_DST" \
@@ -123,7 +107,7 @@ echo "OK: helper installed."
 echo "  helper : $HELPER_DST"
 echo "  socket : $SOCKET_DST"
 echo "  service: $SERVICE_DST"
-echo "  core   : $CORE_DST"
+echo "  libXray: $LIBXRAY_DST"
 echo "  assets : $ASSET_DST"
 echo
 echo "Probe with: test -S /run/aurestream-tun/app.sock && echo ready"

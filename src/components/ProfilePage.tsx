@@ -1,14 +1,24 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { getVersion } from "@tauri-apps/api/app"
-import { RefreshCw } from "lucide-react"
+import { RefreshCw, Shield, Zap } from "lucide-react"
 import { useAlert } from "@/contexts/AlertContext"
 import { useAuth } from "@/contexts/AuthContext"
 import { useEngine } from "@/contexts/EngineContext"
 import { useSubs } from "@/contexts/SubsContext"
 import { useUpdateOptional } from "@/components/ForceUpdateGate"
-import MobileTopBar, { topBarIconBtnClass } from "@/components/MobileTopBar"
+import MobileTopBar from "@/components/MobileTopBar"
+import { Switch } from "@/components/ui/switch"
 import { APP_VERSION, formatAppVersionLabel } from "@/lib/app-version"
+import {
+  engineProbeTun,
+  engineUninstallHelper,
+  onSettingsChanged,
+  settingsGet,
+  settingsSet,
+  type AppSettings,
+  type AutoConnectMode,
+} from "@/lib/ipc"
 import { cn } from "@/lib/utils"
 
 const ONE_GB = 1024 * 1024 * 1024
@@ -34,19 +44,6 @@ function getDaysRemaining(ts: number): { text: string; urgent: boolean } | null 
 }
 
 const Icons = {
-  Refresh: ({ spinning }: { spinning?: boolean }) => (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      className={cn("transition-transform duration-700", spinning && "animate-spin")}
-    >
-      <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2" />
-    </svg>
-  ),
   LogOut: () => (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
@@ -60,14 +57,6 @@ const Icons = {
       <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
       <line x1="6" x2="6.01" y1="6" y2="6" />
       <line x1="6" x2="6.01" y1="18" y2="18" />
-    </svg>
-  ),
-  Package: () => (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="m7.5 4.27 9 5.15" />
-      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-      <path d="m3.3 7 8.7 5 8.7-5" />
-      <path d="M12 22V12" />
     </svg>
   ),
   Info: () => (
@@ -84,9 +73,13 @@ export default function ProfilePage() {
   const { user, authLoading, logout } = useAuth()
   const { subscriptions, activeId, nodes, syncing, syncSubscriptions } = useSubs()
   const { engine, stop } = useEngine()
-  const { showErrorFromUnknown, showInfo, showError } = useAlert()
+  const { showConfirm, showErrorFromUnknown, showInfo, showToast } = useAlert()
   const updater = useUpdateOptional()
   const [appVersion, setAppVersion] = useState(APP_VERSION)
+  const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [savingSettings, setSavingSettings] = useState(false)
+  const [tunHelperReady, setTunHelperReady] = useState(false)
+  const [uninstallingHelper, setUninstallingHelper] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -100,6 +93,82 @@ export default function ProfilePage() {
       cancelled = true
     }
   }, [])
+
+  const refreshTunHelper = useCallback(async () => {
+    try {
+      const s = await engineProbeTun()
+      setTunHelperReady(s === "ready" || s === "running")
+    } catch {
+      setTunHelperReady(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void settingsGet()
+      .then((data) => {
+        if (!cancelled) setSettings(data)
+      })
+      .catch((err) => {
+        if (!cancelled) showErrorFromUnknown(err, "加载设置失败", "设置错误")
+      })
+    void refreshTunHelper()
+
+    const unlistenPromise = onSettingsChanged((updated) => {
+      if (!cancelled) setSettings(updated)
+    })
+    return () => {
+      cancelled = true
+      void unlistenPromise.then((fn) => fn())
+    }
+  }, [refreshTunHelper, showErrorFromUnknown])
+
+  const handleUpdateSettings = async (patch: Partial<AppSettings>) => {
+    if (!settings || savingSettings) return
+    setSavingSettings(true)
+    try {
+      const next = await settingsSet({
+        autoConnect: patch.autoConnect,
+        autoConnectMode: patch.autoConnectMode,
+      })
+      setSettings(next)
+    } catch (err) {
+      showErrorFromUnknown(err, "保存设置失败", "设置错误")
+    } finally {
+      setSavingSettings(false)
+    }
+  }
+
+  const handleUninstallHelper = async () => {
+    const ok = await showConfirm({
+      title: "卸载虚拟网卡组件",
+      message:
+        "将卸载虚拟网卡特权组件：\n• macOS：SMJobBless Helper\n• Windows：TUN 系统服务\n• Linux：pkexec Helper + polkit\n\n卸载后需重新开启虚拟网卡才会再次安装。",
+      kind: "error",
+      confirmLabel: "确认卸载",
+    })
+    if (!ok) return
+    setUninstallingHelper(true)
+    try {
+      await engineUninstallHelper()
+      setTunHelperReady(false)
+      showInfo(
+        "虚拟网卡组件已卸载。删除本应用前建议先执行此操作；若直接删除应用，各平台也会在后台自动清理残留组件。",
+        "卸载完成",
+      )
+      void refreshTunHelper()
+    } catch (err) {
+      showErrorFromUnknown(err, "卸载虚拟网卡组件失败", "卸载失败")
+    } finally {
+      setUninstallingHelper(false)
+    }
+  }
+
+  const modeOptions: { id: AutoConnectMode; label: string }[] = [
+    { id: "last", label: "上次使用" },
+    { id: "system", label: "系统代理" },
+    { id: "tun", label: "虚拟网卡" },
+  ]
 
   const emailUser = user?.email ?? "User"
   const displayName = emailUser.split("@")[0]
@@ -130,14 +199,14 @@ export default function ProfilePage() {
     if (!updater || updater.isChecking) return
     try {
       const update = await updater.checkForUpdate({ interactive: true })
-      if (!update) {
-        showInfo(`当前已是最新版本 (${appVersion})`, "检查更新")
-      }
+      showToast(update
+        ? { message: `发现新版本 v${update.version}，点击更新按钮安装`, kind: "success" }
+        : { message: `当前已是最新版本 (${appVersion})`, kind: "info" })
     } catch (err) {
-      showError(
-        `检查更新失败：${err instanceof Error ? err.message : String(err)}。若网络受限，请连接节点后再试。`,
-        "检查更新",
-      )
+      showToast({
+        message: `检查更新失败：${err instanceof Error ? err.message : String(err)}。若网络受限，请连接节点后再试。`,
+        kind: "error",
+      })
     }
   }
 
@@ -157,33 +226,18 @@ export default function ProfilePage() {
 
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#fafbfc] animate-fade-in dark:bg-background">
-      <MobileTopBar
-        onBack={() => navigate("/")}
-        title="个人中心"
-        right={
-          <button
-            type="button"
-            onClick={() => void handleManualSync()}
-            disabled={isSyncBusy}
-            className={topBarIconBtnClass}
-            aria-label="同步订阅"
-            title="同步订阅"
-          >
-            <Icons.Refresh spinning={isSyncBusy} />
-          </button>
-        }
-      />
+      <MobileTopBar onBack={() => navigate("/")} title="个人中心" />
 
-      <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-5 pb-5 pt-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-5 pt-2">
         <div className="flex flex-col gap-3.5">
           {/* User Account Header Card */}
-          <section className="flex items-center gap-3.5 rounded-[1.25rem] border border-[#eceef1] bg-white p-4 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
-            <div className="relative h-13 w-13 shrink-0 overflow-hidden rounded-full border border-white/80 bg-[#f1f2f4] shadow-sm dark:border-border dark:bg-muted">
+          <section className="flex items-center gap-3 rounded-[1.15rem] border border-[#eceef1] bg-white px-4 py-3 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
+            <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-full border border-white/80 bg-[#f1f2f4] shadow-sm dark:border-border dark:bg-muted">
               <img src="/avatar.svg" alt="" className="h-full w-full object-cover" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <h2 className="truncate text-[1.1rem] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
+                <h2 className="truncate text-[15px] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
                   {displayName}
                 </h2>
                 <span
@@ -197,12 +251,12 @@ export default function ProfilePage() {
                   {hasSub ? "订阅有效" : "未激活订阅"}
                 </span>
               </div>
-              <p className="mt-0.5 truncate text-[13px] font-medium text-[#8b93a0]">{emailUser}</p>
+              <p className="truncate text-[12px] font-medium text-[#8b93a0]">{emailUser}</p>
             </div>
           </section>
 
           {/* Plan & Traffic Card */}
-          <section className="relative overflow-hidden rounded-[1.25rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4.5 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
+          <section className="relative overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
             {/* Soft decorative glow */}
             <div
               aria-hidden
@@ -232,11 +286,11 @@ export default function ProfilePage() {
             </div>
 
             {/* Traffic metrics row */}
-            <div className="mt-4 grid grid-cols-3 gap-2 divide-x divide-[#f1f2f4] dark:divide-border/60 text-center">
+            <div className="mt-3 grid grid-cols-3 gap-2 divide-x divide-[#f1f2f4] dark:divide-border/60 text-center">
               <div className="px-1">
                 <div className="text-[11px] font-medium text-[#8b93a0]">已用流量</div>
-                <div className="mt-1 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.25rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
+                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
+                  <span className="text-[1.1rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
                     {usedGB}
                   </span>
                   <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
@@ -244,8 +298,8 @@ export default function ProfilePage() {
               </div>
               <div className="px-1">
                 <div className="text-[11px] font-medium text-[#8b93a0]">剩余流量</div>
-                <div className="mt-1 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.25rem] font-bold tabular-nums text-[var(--auth-accent)]">
+                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
+                  <span className="text-[1.1rem] font-bold tabular-nums text-[var(--auth-accent)]">
                     {remainingGB}
                   </span>
                   <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
@@ -253,8 +307,8 @@ export default function ProfilePage() {
               </div>
               <div className="px-1">
                 <div className="text-[11px] font-medium text-[#8b93a0]">总额度</div>
-                <div className="mt-1 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.25rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
+                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
+                  <span className="text-[1.1rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
                     {totalGB}
                   </span>
                   <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
@@ -263,27 +317,27 @@ export default function ProfilePage() {
             </div>
 
             {/* Remaining progress bar */}
-            <div className="mt-4.5">
-              <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[#8b93a0]">
+            <div className="mt-3">
+              <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[#8b93a0]">
                 <span>流量使用情况</span>
                 <span className="font-semibold text-[var(--auth-accent)] tabular-nums">
                   剩余 {hasSub ? `${remainingPercent.toFixed(0)}%` : "--"}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-[#e8eaef] dark:bg-background/60">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e8eaef] dark:bg-background/60">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#b8aeff] via-[var(--auth-accent)] to-[#4f3fe0] transition-all duration-500"
                   style={{ width: `${hasSub ? remainingPercent : 0}%` }}
                 />
               </div>
-              <div className="mt-2 text-right text-[11px] font-medium text-[#8b93a0]">
+              <div className="mt-1.5 text-right text-[11px] font-medium text-[#8b93a0]">
                 到期时间：{expireDateText}
               </div>
             </div>
           </section>
 
           {/* Details & Information Card */}
-          <section className="relative overflow-hidden rounded-[1.25rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4.5 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
+          <section className="relative overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
             {/* Soft decorative glow */}
             <div
               aria-hidden
@@ -291,11 +345,11 @@ export default function ProfilePage() {
             />
 
             {/* Header row */}
-            <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center justify-between gap-2 mb-2">
               <div className="flex items-center gap-1.5">
                 <span className="size-2 rounded-full bg-[var(--auth-accent)]" />
                 <span className="text-[13px] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
-                  服务详情
+                  服务与设置
                 </span>
               </div>
               <span className="rounded-full bg-[var(--auth-accent)]/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--auth-accent)]">
@@ -305,32 +359,100 @@ export default function ProfilePage() {
 
             {/* Details list */}
             <div className="flex flex-col divide-y divide-[#f1f2f4] dark:divide-border/60">
-              <div className="flex items-center justify-between py-2.5">
-                <div className="flex items-center gap-2.5 text-[#1a1d21] dark:text-foreground">
-                  <span className="text-[#8b93a0]">
-                    <Icons.Package />
-                  </span>
-                  <span className="text-[13px] font-medium">订阅套餐</span>
-                </div>
-                <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground truncate max-w-[50%]">
-                  {sub?.name || "未绑定"}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between py-2.5">
-                <div className="flex items-center gap-2.5 text-[#1a1d21] dark:text-foreground">
+              <div className="flex items-center justify-between gap-2 py-2">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
                   <span className="text-[#8b93a0]">
                     <Icons.Server />
                   </span>
                   <span className="text-[13px] font-medium">可用节点</span>
                 </div>
-                <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
-                  {nodes.length > 0 ? `${nodes.length} 个节点` : "暂无节点"}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
+                    {nodes.length > 0 ? `${nodes.length} 个节点` : "暂无节点"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleManualSync()}
+                    disabled={isSyncBusy}
+                    aria-label="同步订阅"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 text-[11px] font-medium text-[var(--auth-accent)] transition-all hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--auth-accent)]/40 active:scale-95 disabled:opacity-60 dark:bg-card"
+                  >
+                    <RefreshCw className={cn("size-3", isSyncBusy && "animate-spin")} />
+                    <span>{isSyncBusy ? "同步中…" : "同步订阅"}</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center justify-between py-2.5">
-                <div className="flex items-center gap-2.5 text-[#1a1d21] dark:text-foreground">
+              <div className="py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
+                    <Zap className="size-4 text-[#8b93a0]" />
+                    <span className="text-[13px] font-medium">启动时自动连接</span>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={Boolean(settings?.autoConnect)}
+                    disabled={!settings || savingSettings}
+                    onCheckedChange={(checked) => void handleUpdateSettings({ autoConnect: checked })}
+                    aria-label="启动时自动连接"
+                  />
+                </div>
+                {settings?.autoConnect ? (
+                  <div className="mt-2 grid grid-cols-3 gap-1.5">
+                    {modeOptions.map((opt) => {
+                      const selected = settings.autoConnectMode === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={savingSettings}
+                          onClick={() => void handleUpdateSettings({ autoConnectMode: opt.id })}
+                          className={cn(
+                            "cursor-pointer rounded-lg py-1 text-center text-[11px] font-semibold transition-all",
+                            selected
+                              ? "bg-[var(--auth-accent)]/10 text-[var(--auth-accent)] ring-1 ring-[var(--auth-accent)]/30"
+                              : "bg-[#f3f4f6] text-[#6b7280] hover:bg-[#e9ebef] dark:bg-muted/60 dark:text-muted-foreground",
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 py-2">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
+                  <Shield className="size-4 text-[#8b93a0]" />
+                  <span className="text-[13px] font-medium">特权网卡组件</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={cn(
+                      "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                      tunHelperReady
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                    )}
+                  >
+                    {tunHelperReady ? "已就绪" : "未安装"}
+                  </span>
+                  {tunHelperReady ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleUninstallHelper()}
+                      disabled={uninstallingHelper}
+                      className="inline-flex shrink-0 cursor-pointer items-center rounded-full border border-border bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#6b7280] transition-all hover:bg-muted active:scale-95 disabled:opacity-60 dark:bg-card dark:text-muted-foreground"
+                    >
+                      {uninstallingHelper ? "卸载中…" : "卸载"}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between py-2">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
                   <span className="text-[#8b93a0]">
                     <Icons.Info />
                   </span>
@@ -373,7 +495,7 @@ export default function ProfilePage() {
         </div>
 
         {/* Bottom Single Logout Button */}
-        <div className="mx-auto mt-4 w-full max-w-[340px] pt-1">
+        <div className="mx-auto mt-auto w-full max-w-[340px] pt-4">
           <button
             type="button"
             onClick={() => void handleLogout()}

@@ -73,8 +73,6 @@ jobs:
 
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-      APPIMAGE_EXTRACT_AND_RUN: "1"
-      NO_STRIP: "true"
 
     steps:
       - name: Checkout
@@ -97,10 +95,6 @@ jobs:
             rpm \
             xdg-utils
           sudo apt-get install -y libfuse2 || sudo apt-get install -y libfuse2t64
-
-      - name: Install NSIS and 7-Zip (Windows)
-        if: runner.os == 'Windows'
-        run: choco install nsis 7zip -y
 
       - name: Setup Node
         uses: actions/setup-node@v6
@@ -127,6 +121,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -141,10 +140,10 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --no-frozen-lockfile
 
-      - name: Download Xray sidecar and geo databases
+      - name: Build libXray and download geo databases
         env:
           AURESTREAM_RUST_TARGET: ${{ matrix.rust_target }}
-        run: pnpm download-binaries
+        run: pnpm build-libxray
 
       - name: Build Windows tun-service sidecar
         if: runner.os == 'Windows'
@@ -195,42 +194,49 @@ jobs:
           mkdir -p target/release
           cp "src-tauri/target/${{ matrix.rust_target }}/release/aurestream-tun-helper" target/release/aurestream-tun-helper
 
-      - name: Verify staged sidecar for matrix target
+      - name: Verify staged libXray and assets for matrix target
         shell: bash
         run: |
           set -euo pipefail
+          require_file() {
+            if [[ ! -f "$1" ]]; then
+              echo "::error::Missing required staged asset: $1"
+              exit 1
+            fi
+          }
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            bin="src-tauri/binaries/aurestream-core-${{ matrix.rust_target }}.exe"
+            lib="src-tauri/resources/libXray.dll"
             tun="src-tauri/binaries/tun-service-${{ matrix.rust_target }}.exe"
-            test -f "$bin"
-            test -f "$tun"
-            # wintun.dll required for Xray TUN on Windows
-            test -f src-tauri/resources/wintun.dll || test -f src-tauri/binaries/wintun.dll
-            ls -la "$bin" "$tun" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
-            ls -la src-tauri/resources/wintun.dll src-tauri/binaries/wintun.dll 2>/dev/null || true
+            wintun="src-tauri/resources/wintun.dll"
+            require_file "$lib"
+            require_file "$tun"
+            require_file "$wintun"
+            require_file "src-tauri/resources/geoip.dat"
+            require_file "src-tauri/resources/geosite.dat"
+            ls -la "$lib" "$tun" "$wintun" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+          elif [[ "${{ runner.os }}" == "macOS" ]]; then
+            lib="src-tauri/resources/libXray.dylib"
+            helper="src-tauri/target/helper/com.root.aurestream.helper"
+            require_file "$lib"
+            require_file "$helper"
+            require_file "src-tauri/resources/geoip.dat"
+            require_file "src-tauri/resources/geosite.dat"
+            ls -la "$lib" "$helper" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
           else
-            bin="src-tauri/binaries/aurestream-core-${{ matrix.rust_target }}"
-            test -f "$bin"
-            test -f src-tauri/resources/geoip.dat
-            test -f src-tauri/resources/geosite.dat
-            ls -la "$bin" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+            lib="src-tauri/resources/libXray.so"
+            helper="target/release/aurestream-tun-helper"
+            require_file "$lib"
+            require_file "$helper"
+            require_file "src-tauri/resources/geoip.dat"
+            require_file "src-tauri/resources/geosite.dat"
+            ls -la "$lib" "$helper" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
           fi
 
       - name: Check and test frontend + workspace crates
         run: |
           pnpm build
           pnpm test
-          cargo check --workspace --target ${{ matrix.rust_target }}
           cargo test --workspace --target ${{ matrix.rust_target }}
-      - name: Work around ldd crash on static Xray binary (Linux)
-        if: startsWith(matrix.os, 'ubuntu')
-        run: |
-          # aurestream-core (Xray-core) is a statically-linked Go binary.
-          # linuxdeploy runs `ldd` on every ELF in the AppDir; ldd exits 1 on
-          # static binaries and linuxdeploy throws. Wrap ldd for static ELFs.
-          sudo cp /usr/bin/ldd /usr/bin/ldd.orig
-          sudo cp scripts/ldd-static-safe.sh /usr/bin/ldd
-          sudo chmod +x /usr/bin/ldd
 
       - name: Build Tauri bundle
         uses: tauri-apps/tauri-action@v0

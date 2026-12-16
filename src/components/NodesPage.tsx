@@ -10,7 +10,7 @@ import NodeFlag from "@/components/NodeFlag"
 import { getAllNodeLatencies, setNodeLatency } from "@/lib/node-latency"
 import { nodeKey } from "@/lib/node-selection"
 import { getNodeLatencyTone } from "@/lib/node-latency-tone"
-import { testNodesTcpLatencyBatch } from "@/lib/node-speed-test"
+import { testNodesLatencyBatch } from "@/lib/node-speed-test"
 import { cn } from "@/lib/utils"
 
 type SortBy = "name" | "latency" | "protocol"
@@ -35,11 +35,21 @@ function nextSort(sortBy: SortBy): SortBy {
   return "name"
 }
 
+function formatProtocolLabel(node: Pick<NodeInfo, "protocol" | "transport">): string {
+  const protocol = node.protocol.trim()
+  if (!protocol) return ""
+  const transport = node.transport?.trim()
+  if (!transport || transport.toLowerCase() === protocol.toLowerCase()) {
+    return protocol
+  }
+  return `${protocol}-${transport}`
+}
+
 export default function NodesPage() {
   const navigate = useNavigate()
   const { nodes, syncing } = useSubs()
   const { engine, selectNode } = useEngine()
-  const { showError } = useAlert()
+  const { showError, showErrorFromUnknown } = useAlert()
   const [sortBy, setSortBy] = useState<SortBy>("name")
   const [selecting, setSelecting] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -87,7 +97,7 @@ export default function NodesPage() {
       }
       if (sortBy === "protocol") {
         return (
-          a.protocol.localeCompare(b.protocol, "zh-CN") ||
+          formatProtocolLabel(a).localeCompare(formatProtocolLabel(b), "zh-CN") ||
           a.name.localeCompare(b.name, "zh-CN")
         )
       }
@@ -107,43 +117,38 @@ export default function NodesPage() {
 
   const handleSpeedTest = useCallback(async () => {
     if (testing || nodes.length === 0) return
-    const targets = nodes.filter((n) => n.server && n.port)
-    if (targets.length === 0) {
-      showError("当前节点缺少服务器地址，无法测速", "无法测速")
+    const targetIds = nodes.map((n) => nodeKey(n)).filter(Boolean)
+    if (targetIds.length === 0) {
+      showError("当前没有可测速的节点", "无法测速")
       return
     }
 
     setTesting(true)
-    // Clear display to "testing" state only for nodes actually being probed;
-    // nodes without server/port are left as-is (never resolve otherwise).
+    const previousLatencies = latencies
     setLatencies((prev) => {
       const next: LatencyMap = { ...prev }
-      for (const n of targets) next[nodeKey(n)] = 0
+      for (const id of targetIds) next[id] = 0
       return next
     })
 
     try {
-      await testNodesTcpLatencyBatch(
-        targets.map((n) => ({
-          tag: nodeKey(n),
-          server: n.server ?? "",
-          port: n.port ?? 0,
-        })),
-        (key, ms) => {
-          if (cancelledRef.current) return
-          setNodeLatency(key, ms)
-          setLatencies((prev) => ({ ...prev, [key]: ms }))
-        },
-      )
+      await testNodesLatencyBatch(targetIds, (key, ms) => {
+        if (cancelledRef.current) return
+        setNodeLatency(key, ms)
+        setLatencies((prev) => ({ ...prev, [key]: ms }))
+      })
       if (cancelledRef.current) return
       // After a full run, switch to latency sort so results are easy to scan.
       setSortBy("latency")
-    } catch {
-      if (!cancelledRef.current) showError("测速过程中出现错误，请重试", "测速失败")
+    } catch (err) {
+      if (!cancelledRef.current) {
+        setLatencies(previousLatencies)
+        showErrorFromUnknown(err, "测速过程中出现错误，请重试", "测速失败")
+      }
     } finally {
       if (!cancelledRef.current) setTesting(false)
     }
-  }, [testing, nodes, showError])
+  }, [testing, nodes, latencies, showError, showErrorFromUnknown])
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-white animate-fade-in dark:bg-background">
@@ -198,6 +203,10 @@ export default function NodesPage() {
             {sortedNodes.map((node) => {
               const isSelected = isNodeSelected(node)
               const ping = latencies[nodeKey(node)] ?? latencies[node.tag]
+              const protocolLabel = formatProtocolLabel(node)
+              const subtitleTitle = [protocolLabel.toUpperCase(), node.server]
+                .filter(Boolean)
+                .join(" · ")
               return (
                 <button
                   type="button"
@@ -227,9 +236,18 @@ export default function NodesPage() {
                     >
                       {node.name}
                     </p>
-                    {node.server ? (
-                      <p className="mt-0.5 truncate text-[11px] font-medium text-[#9aa0a6]">
-                        {node.server}
+                    {protocolLabel || node.server ? (
+                      <p
+                        className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] font-medium text-[#9aa0a6]"
+                        title={subtitleTitle}
+                      >
+                        {protocolLabel ? (
+                          <span className="shrink-0 font-semibold uppercase text-[var(--auth-accent)]">
+                            {protocolLabel}
+                          </span>
+                        ) : null}
+                        {protocolLabel && node.server ? <span aria-hidden="true">·</span> : null}
+                        {node.server ? <span className="truncate">{node.server}</span> : null}
                       </p>
                     ) : null}
                   </div>

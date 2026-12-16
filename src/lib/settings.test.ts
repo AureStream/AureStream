@@ -1,22 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { AppSettings, AutoConnectMode } from "./ipc";
+import type { AppSettings, AppSettingsUpdate, AutoConnectMode } from "./ipc";
 
 describe("settings data contracts", () => {
-  it("verifies default AppSettings fields", () => {
+  it("verifies default AppSettings fields without removed autostart fields", () => {
     const defaultSettings: AppSettings = {
-      schemaVersion: 1,
-      autostart: false,
-      silentStart: false,
       autoConnect: false,
       autoConnectMode: "last",
       lastCaptureMode: null,
     };
 
-    expect(defaultSettings.schemaVersion).toBe(1);
-    expect(defaultSettings.autostart).toBe(false);
-    expect(defaultSettings.silentStart).toBe(false);
     expect(defaultSettings.autoConnect).toBe(false);
     expect(defaultSettings.autoConnectMode).toBe("last");
+    expect(defaultSettings.lastCaptureMode).toBeNull();
+    expect("autostart" in defaultSettings).toBe(false);
+    expect("silentStart" in defaultSettings).toBe(false);
   });
 
   it("handles autoConnectMode values properly", () => {
@@ -28,24 +25,21 @@ describe("settings data contracts", () => {
 
   it("safely accepts partial update payloads", () => {
     const base: AppSettings = {
-      schemaVersion: 1,
-      autostart: false,
-      silentStart: false,
       autoConnect: false,
       autoConnectMode: "last",
       lastCaptureMode: "system",
     };
 
-    const updated: AppSettings = {
-      ...base,
-      autostart: true,
-      silentStart: true,
+    const patch: AppSettingsUpdate = {
       autoConnect: true,
       autoConnectMode: "tun",
     };
 
-    expect(updated.autostart).toBe(true);
-    expect(updated.silentStart).toBe(true);
+    const updated: AppSettings = {
+      ...base,
+      ...patch,
+    };
+
     expect(updated.autoConnect).toBe(true);
     expect(updated.autoConnectMode).toBe("tun");
     expect(updated.lastCaptureMode).toBe("system");

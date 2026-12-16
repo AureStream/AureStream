@@ -4,11 +4,13 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react"
 import { isTauri } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
+import { CircleAlert, CircleCheck, Info } from "lucide-react"
 import { AuthError } from "@/lib/auth-errors"
 import { cn } from "@/lib/utils"
 
@@ -27,6 +29,7 @@ export type ConfirmOptions = AlertOptions & {
 
 type AlertContextValue = {
   showAlert: (options: AlertOptions) => void
+  showToast: (options: AlertOptions) => void
   showError: (message: string, title?: string) => void
   showInfo: (message: string, title?: string) => void
   showSuccess: (message: string, title?: string) => void
@@ -48,6 +51,12 @@ export function useAlert(): AlertContextValue {
 /** Safe hook when provider might be optional in tests. */
 export function useAlertOptional(): AlertContextValue | null {
   return useContext(AlertContext)
+}
+
+type ToastEntry = {
+  id: number
+  message: string
+  kind: AlertKind
 }
 
 type QueueEntry = {
@@ -115,6 +124,20 @@ export function AlertProvider({ children }: { children: ReactNode }) {
   // (instead of replacing a single slot) ensures a fast second alert never
   // silently clobbers one the user hasn't read yet.
   const [queue, setQueue] = useState<QueueEntry[]>([])
+  const [toast, setToast] = useState<ToastEntry | null>(null)
+  const toastId = useRef(0)
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), 1000)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  const showToast = useCallback((options: AlertOptions) => {
+    const message = (options.message || "").trim()
+    if (!message) return
+    setToast({ id: ++toastId.current, message, kind: options.kind ?? "info" })
+  }, [])
 
   /** Resolve the currently shown entry (if it's a confirm) and advance to the next. */
   const advance = useCallback((confirmed: boolean) => {
@@ -213,8 +236,8 @@ export function AlertProvider({ children }: { children: ReactNode }) {
   }, [showAlert])
 
   const value = useMemo(
-    () => ({ showAlert, showError, showInfo, showSuccess, showConfirm, showErrorFromUnknown }),
-    [showAlert, showError, showInfo, showSuccess, showConfirm, showErrorFromUnknown],
+    () => ({ showAlert, showToast, showError, showInfo, showSuccess, showConfirm, showErrorFromUnknown }),
+    [showAlert, showToast, showError, showInfo, showSuccess, showConfirm, showErrorFromUnknown],
   )
 
   const current = queue[0]
@@ -222,6 +245,26 @@ export function AlertProvider({ children }: { children: ReactNode }) {
   return (
     <AlertContext.Provider value={value}>
       {children}
+      {toast ? (
+        <div
+          className="pointer-events-none fixed inset-0 z-[110] flex items-center justify-center px-6"
+          role={toast.kind === "error" ? "alert" : "status"}
+        >
+          <div
+            key={toast.id}
+            className="animate-in fade-in zoom-in-95 flex min-w-36 max-w-[280px] flex-col items-center gap-2.5 rounded-[1.25rem] border border-white/10 bg-[#25242b]/95 px-5 py-4 text-center text-white shadow-[0_12px_36px_rgba(0,0,0,0.24)] backdrop-blur-xl duration-200"
+          >
+            {toast.kind === "error" ? (
+              <CircleAlert className="size-7 text-[#ff8e8e]" strokeWidth={1.8} aria-hidden />
+            ) : toast.kind === "success" ? (
+              <CircleCheck className="size-7 text-[#7fe0b0]" strokeWidth={1.8} aria-hidden />
+            ) : (
+              <Info className="size-7 text-[#c2b8ff]" strokeWidth={1.8} aria-hidden />
+            )}
+            <p className="break-words text-[13px] font-medium leading-5">{toast.message}</p>
+          </div>
+        </div>
+      ) : null}
       <AlertDialog
         open={current !== undefined}
         title={current?.title ?? DEFAULT_TITLES.error}

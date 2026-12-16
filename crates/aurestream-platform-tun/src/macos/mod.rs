@@ -41,14 +41,11 @@ pub fn ensure_installed() -> Result<TunServiceState, TunError> {
 
 pub fn start_tun(
     config_path: &Path,
-    core_path: &Path,
+    libxray_path: &Path,
     dns_hijack: &str,
     asset_dir: Option<&Path>,
 ) -> Result<(), TunError> {
-    let _ = core_path; // helper derives aurestream-core from caller SecCode
-    if let Some(assets) = asset_dir {
-        stage_geo_next_to_core(core_path, assets);
-    }
+    let _ = (libxray_path, asset_dir); // helper derives libXray.dylib + resources from caller SecCode
 
     ensure_installed()?;
 
@@ -163,19 +160,6 @@ pub fn uninstall_helper() -> Result<(), String> {
     privilege::uninstall_privileged_helper()
 }
 
-fn stage_geo_next_to_core(core: &Path, assets: &Path) {
-    let Some(dir) = core.parent() else {
-        return;
-    };
-    for name in ["geoip.dat", "geosite.dat"] {
-        let src = assets.join(name);
-        let dst = dir.join(name);
-        if src.is_file() && !dst.is_file() {
-            let _ = std::fs::copy(&src, &dst);
-        }
-    }
-}
-
 fn core_log_path() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     let dir = PathBuf::from(home)
@@ -190,14 +174,7 @@ fn core_log_path() -> String {
 
 fn parse_api_port(path: &Path) -> Option<u16> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let arr = v.get("inbounds")?.as_array()?;
-    for ib in arr {
-        if ib.get("tag").and_then(|t| t.as_str()) == Some("api") {
-            return ib.get("port").and_then(|p| p.as_u64()).map(|p| p as u16);
-        }
-    }
-    None
+    crate::config_patch::parse_metrics_or_api_port(&raw)
 }
 
 fn wait_api(port: u16) -> bool {

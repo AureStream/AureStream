@@ -101,22 +101,29 @@ export type NodeInfo = {
   tag: string;
   name: string;
   protocol: string;
+  /** Transport network from Xray `streamSettings.network` (e.g. `ws`, `xhttp`, `grpc`). */
+  transport?: string;
   /** Server host for TCP latency probe. */
   server?: string;
   /** Server port for TCP latency probe. */
   port?: number;
 };
 
-/** TCP connect RTT in ms; rejects on timeout / error. */
-export async function pingTcp(
-  host: string,
-  port: number,
-  timeoutMs?: number,
-): Promise<number> {
-  return invoke<number>("ping_tcp", {
-    host,
-    port,
-    timeoutMs: timeoutMs ?? null,
+export type NodePingResult = {
+  nodeId: string;
+  success: boolean;
+  delayMs: number;
+  error?: string;
+};
+
+/** Direct TCP connect latency for node server endpoints, including while connected. */
+export async function pingNodes(
+  nodeIds: string[],
+  timeoutSec?: number,
+): Promise<NodePingResult[]> {
+  return invoke<NodePingResult[]>("ping_nodes", {
+    nodeIds,
+    timeoutSec: timeoutSec ?? null,
   });
 }
 
@@ -248,17 +255,12 @@ export async function onEngineState(
 export type AutoConnectMode = "last" | "system" | "tun";
 
 export type AppSettings = {
-  schemaVersion: number;
-  autostart: boolean;
-  silentStart: boolean;
   autoConnect: boolean;
   autoConnectMode: AutoConnectMode;
   lastCaptureMode?: "system" | "tun" | string | null;
 };
 
 export type AppSettingsUpdate = {
-  autostart?: boolean;
-  silentStart?: boolean;
   autoConnect?: boolean;
   autoConnectMode?: AutoConnectMode;
 };

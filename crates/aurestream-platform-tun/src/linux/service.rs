@@ -3,6 +3,7 @@
 use super::protocol::{
     decode_request, encode_response, socket_path, TunRequest, TunResponse, RUNTIME_DIR,
 };
+use aurestream_engine::LibXray;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -11,14 +12,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const HELPER_DIR: &str = "/usr/lib/AureStream";
-const TRUSTED_CORE: &str = "/usr/lib/AureStream/aurestream-core";
-const PACKAGED_CORE: &str = "/usr/bin/aurestream-core";
+const TRUSTED_LIBXRAY: &str = "/usr/lib/AureStream/libXray.so";
+const TRUSTED_LIBXRAY_RESOURCES: &str = "/usr/lib/AureStream/resources/libXray.so";
+const TRUSTED_LIBXRAY_RESOURCES_NESTED: &str = "/usr/lib/AureStream/resources/resources/libXray.so";
+const TRUSTED_ASSETS_NESTED: &str = "/usr/lib/AureStream/resources/resources";
 const TRUSTED_ASSETS: &str = "/usr/lib/AureStream/resources";
 const SOCKET_UNIT_PATH: &str = "/etc/systemd/system/aurestream-tun.socket";
 const SERVICE_UNIT_PATH: &str = "/etc/systemd/system/aurestream-tun.service";
@@ -29,7 +32,7 @@ const API_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const SD_LISTEN_FDS_START: i32 = 3;
 
 struct Session {
-    core: Child,
+    lib: LibXray,
     caller_pid: u32,
     caller_uid: u32,
     caller_start: String,
@@ -230,7 +233,7 @@ fn start_session(
     }
     let caller_start = validate_caller(caller_pid, uid)?;
     let config = resolve_config_for(config, uid)?;
-    let sidecar = resolve_kernel()?;
+    let libxray_path = resolve_libxray()?;
 
     {
         let mut guard = slot.lock().map_err(|e| e.to_string())?;
@@ -240,12 +243,8 @@ fn start_session(
     }
     teardown_all();
 
-    let assets = Path::new(TRUSTED_ASSETS);
-    if assets.is_dir() {
-        std::env::set_var("XRAY_LOCATION_ASSET", assets);
-        let _ = std::env::set_current_dir(assets);
-    } else if let Some(dir) = sidecar.parent() {
-        std::env::set_var("XRAY_LOCATION_ASSET", dir);
+    let asset_dir = resolve_trusted_asset_dir(&libxray_path);
+    if let Some(dir) = asset_dir.as_deref() {
         let _ = std::env::set_current_dir(dir);
     }
 
@@ -261,30 +260,30 @@ fn start_session(
     let snap = session_dir.join("config.json");
     fs::copy(&config, &snap).map_err(|e| format!("copy config: {e}"))?;
     let _ = fs::set_permissions(&snap, fs::Permissions::from_mode(0o600));
+    let config_json = fs::read_to_string(&snap).map_err(|e| {
+        let _ = fs::remove_dir_all(&session_dir);
+        format!("read config: {e}")
+    })?;
 
-    let mut child = Command::new(&sidecar)
-        .arg("run")
-        .arg("-c")
-        .arg(&snap)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("spawn core: {e}"))?;
-    let core_pid = child.id();
-    eprintln!("[tun-helper] core pid={core_pid} api={api_port}");
+    let lib = LibXray::load(&libxray_path).map_err(|e| {
+        let _ = fs::remove_dir_all(&session_dir);
+        format!("load libXray: {e}")
+    })?;
+    lib.run_xray(&config_json, asset_dir.as_deref()).map_err(|e| {
+        let _ = fs::remove_dir_all(&session_dir);
+        format!("run libXray: {e}")
+    })?;
+    eprintln!("[tun-helper] libXray started api={api_port}");
 
-    if !wait_api_ready(api_port, &mut child) {
-        let _ = child.kill();
-        let _ = child.wait();
+    if !wait_api_ready(api_port, &lib) {
+        let _ = lib.stop_xray();
         let _ = fs::remove_dir_all(&session_dir);
         return Err(format!("core API :{api_port} not ready"));
     }
 
     if !iface.is_empty() {
         if let Err(e) = apply_dns(iface, dns, original_dns) {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = lib.stop_xray();
             let _ = restore_dns(iface, original_dns);
             let _ = fs::remove_dir_all(&session_dir);
             return Err(e);
@@ -293,7 +292,7 @@ fn start_session(
 
     let mut guard = slot.lock().map_err(|e| e.to_string())?;
     *guard = Some(Session {
-        core: child,
+        lib,
         caller_pid,
         caller_uid: uid,
         caller_start,
@@ -317,28 +316,14 @@ fn stop_session(slot: &Arc<Mutex<Option<Session>>>) -> Result<(), String> {
     Ok(())
 }
 
-fn teardown_session(mut session: Session) {
-    let _ = session.core.kill();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match session.core.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = session.core.kill();
-                let _ = session.core.wait();
-                break;
-            }
-        }
-    }
+fn teardown_session(session: Session) {
+    let _ = session.lib.stop_xray();
     let _ = restore_dns(&session.iface, &session.original_dns);
     let _ = fs::remove_dir_all(&session.session_dir);
-    pkill_cores();
     let _ = delete_iface_if_present("utun233");
 }
 
 fn teardown_all() {
-    pkill_cores();
     if let Ok(entries) = fs::read_dir(RUNTIME_DIR) {
         for entry in entries.flatten() {
             let name = entry.file_name();
@@ -355,15 +340,15 @@ fn watchdog_loop(slot: Arc<Mutex<Option<Session>>>) {
     loop {
         thread::sleep(Duration::from_secs(1));
         let dead = {
-            let mut guard = match slot.lock() {
+            let guard = match slot.lock() {
                 Ok(g) => g,
                 Err(_) => continue,
             };
-            match guard.as_mut() {
+            match guard.as_ref() {
                 Some(s) => {
                     let caller_dead =
                         !caller_is_alive(s.caller_pid, s.caller_uid, &s.caller_start);
-                    let core_dead = s.core.try_wait().ok().flatten().is_some();
+                    let core_dead = !s.lib.get_xray_state().unwrap_or(false);
                     caller_dead || core_dead
                 }
                 None => false,
@@ -376,10 +361,10 @@ fn watchdog_loop(slot: Arc<Mutex<Option<Session>>>) {
     }
 }
 
-fn wait_api_ready(port: u16, child: &mut Child) -> bool {
+fn wait_api_ready(port: u16, lib: &LibXray) -> bool {
     let deadline = Instant::now() + API_READY_TIMEOUT;
     while Instant::now() < deadline {
-        if child.try_wait().ok().flatten().is_some() {
+        if !lib.get_xray_state().unwrap_or(false) {
             return false;
         }
         if TcpStream::connect_timeout(
@@ -474,46 +459,6 @@ fn flush_resolver_caches() {
     }
 }
 
-/// Orphan cleanup for cores this helper spawned in a prior life (e.g. after
-/// a helper restart that lost the in-memory `Session`/`Child` handle) — not
-/// used when a live `Child` is available, which is killed directly instead.
-/// Matches on the exact trusted core path AND root ownership rather than a
-/// `pkill -f` substring match, so it can never hit another local user's
-/// process whose argv happens to contain "/aurestream-core".
-fn pkill_cores() {
-    let entries = match fs::read_dir("/proc") {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let pid: i32 = match entry.file_name().to_str().and_then(|s| s.parse().ok()) {
-            Some(pid) => pid,
-            None => continue,
-        };
-        let exe = match fs::read_link(format!("/proc/{pid}/exe")) {
-            Ok(exe) => exe,
-            Err(_) => continue,
-        };
-        if exe != Path::new(TRUSTED_CORE) && exe != Path::new(PACKAGED_CORE) {
-            continue;
-        }
-        let meta = match fs::metadata(format!("/proc/{pid}")) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if meta.uid() != 0 {
-                continue;
-            }
-        }
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
-    }
-}
-
 fn delete_iface_if_present(name: &str) {
     let _ = Command::new("ip")
         .args(["link", "delete", name])
@@ -522,8 +467,28 @@ fn delete_iface_if_present(name: &str) {
         .status();
 }
 
-fn resolve_kernel() -> Result<PathBuf, String> {
-    for candidate in [TRUSTED_CORE, PACKAGED_CORE] {
+fn resolve_trusted_asset_dir(libxray_path: &Path) -> Option<PathBuf> {
+    for candidate in [TRUSTED_ASSETS_NESTED, TRUSTED_ASSETS] {
+        let dir = Path::new(candidate);
+        if dir.join("geoip.dat").is_file() || dir.join("geosite.dat").is_file() {
+            return Some(dir.to_path_buf());
+        }
+    }
+    for candidate in [TRUSTED_ASSETS_NESTED, TRUSTED_ASSETS] {
+        let dir = Path::new(candidate);
+        if dir.is_dir() {
+            return Some(dir.to_path_buf());
+        }
+    }
+    libxray_path.parent().map(Path::to_path_buf)
+}
+
+fn resolve_libxray() -> Result<PathBuf, String> {
+    for candidate in [
+        TRUSTED_LIBXRAY,
+        TRUSTED_LIBXRAY_RESOURCES,
+        TRUSTED_LIBXRAY_RESOURCES_NESTED,
+    ] {
         let path = Path::new(candidate);
         if !path.is_file() || path.is_symlink() {
             continue;
@@ -539,12 +504,9 @@ fn resolve_kernel() -> Result<PathBuf, String> {
                 continue;
             }
         }
-        if meta.permissions().mode() & 0o111 == 0 {
-            continue;
-        }
         return Ok(path.to_path_buf());
     }
-    Err("trusted xray kernel is not installed".into())
+    Err("trusted libXray.so is not installed".into())
 }
 
 pub(crate) fn resolve_config_for(requested: &Path, uid: u32) -> Result<PathBuf, String> {
