@@ -11,6 +11,12 @@ pub fn is_virtual_tun_iface(name: &str) -> bool {
         || lower.starts_with("tun")
         || lower == "xray0"
         || lower.starts_with("wg")
+        || lower.starts_with("mihomo")
+        || lower.starts_with("clash")
+        || lower.starts_with("meta")
+        || lower.starts_with("sing")
+        || lower.starts_with("tailscale")
+        || lower.starts_with("flclash")
 }
 
 /// Extract `dev` tokens from `ip route` / `ip -o route show default` text, in order.
@@ -49,6 +55,11 @@ mod tests {
         assert!(is_virtual_tun_iface("tun0"));
         assert!(is_virtual_tun_iface("TUN1"));
         assert!(is_virtual_tun_iface("wg0"));
+        assert!(is_virtual_tun_iface("Mihomo"));
+        assert!(is_virtual_tun_iface("clash-meta"));
+        assert!(is_virtual_tun_iface("singbox_tun"));
+        assert!(is_virtual_tun_iface("tailscale0"));
+        assert!(is_virtual_tun_iface("flclash"));
         assert!(!is_virtual_tun_iface("ens160"));
         assert!(!is_virtual_tun_iface("eth0"));
         assert!(!is_virtual_tun_iface("wlan0"));

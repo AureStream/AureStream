@@ -5,7 +5,8 @@
 //! to the node server is captured by TUN → loops back →
 //! `websocket: failed to dial … io: read/write on closed pipe`, and Google/YouTube die.
 
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs, UdpSocket};
+use std::time::Duration;
 
 use ipnet::IpNet;
 
@@ -255,24 +256,241 @@ fn first_proxy_server_endpoint(cfg: &serde_json::Value) -> Option<(String, u16)>
     None
 }
 
+const FALLBACK_DNS_SERVERS: &[&str] = &[
+    "223.5.5.5:53",
+    "119.29.29.29:53",
+    "114.114.114.114:53",
+    "8.8.8.8:53",
+    "1.1.1.1:53",
+];
+
+fn is_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 198 && (b == 18 || b == 19)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
 fn resolve_server_ips(server: &str, port: u16) -> Result<Vec<IpAddr>, String> {
     if let Ok(ip) = server.parse::<IpAddr>() {
         return Ok(vec![ip]);
     }
 
-    let mut ips: Vec<IpAddr> = (server, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve proxy server {server}:{port}: {e}"))?
-        .map(|addr| addr.ip())
-        .collect();
-    ips.sort_unstable();
-    ips.dedup();
-    if ips.is_empty() {
-        return Err(format!(
-            "resolve proxy server {server}:{port}: no IP addresses"
-        ));
+    let mut last_err = None;
+    for _ in 0..2 {
+        match (server, port).to_socket_addrs() {
+            Ok(addrs) => {
+                let mut ips: Vec<IpAddr> = addrs
+                    .map(|addr| addr.ip())
+                    .filter(|ip| !is_fake_ip(*ip))
+                    .collect();
+                ips.sort_unstable();
+                ips.dedup();
+                if !ips.is_empty() {
+                    return Ok(ips);
+                }
+                last_err = Some("no usable IP addresses".to_string());
+            }
+            Err(e) => {
+                last_err = Some(e.to_string());
+            }
+        }
     }
-    Ok(ips)
+
+    let sys_err = last_err.unwrap_or_else(|| "no IP addresses".to_string());
+    log::warn!(
+        "[tun] system DNS lookup failed for {server}:{port} ({sys_err}); falling back to direct UDP DNS"
+    );
+
+    if let Some(ips) = resolve_via_fallback_dns(server, FALLBACK_DNS_SERVERS) {
+        return Ok(ips);
+    }
+
+    Err(format!("resolve proxy server {server}:{port}: {sys_err}"))
+}
+
+fn resolve_via_fallback_dns(domain: &str, servers: &[&str]) -> Option<Vec<IpAddr>> {
+    let mut buf = [0u8; 512];
+    for (idx, server) in servers.iter().enumerate() {
+        for (q_idx, qtype) in [1u16, 28u16].into_iter().enumerate() {
+            // Bind a fresh connected UDP socket per query so a late reply from
+            // a previously timed-out server/query cannot pollute this lookup.
+            let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+                return None;
+            };
+            let _ = socket.set_read_timeout(Some(Duration::from_millis(1500)));
+            let _ = socket.set_write_timeout(Some(Duration::from_millis(1500)));
+            if socket.connect(server).is_err() {
+                break;
+            }
+            let query_id = 0x5A3Cu16
+                .wrapping_add((idx as u16) * 2)
+                .wrapping_add(q_idx as u16);
+            let query = build_dns_query(domain, qtype, query_id)?;
+            if socket.send(&query).is_err() {
+                break;
+            }
+            let Ok(len) = socket.recv(&mut buf) else {
+                break;
+            };
+            let mut ips: Vec<IpAddr> = parse_dns_response(&buf[..len], query_id)
+                .into_iter()
+                .filter(|ip| !is_fake_ip(*ip))
+                .collect();
+            ips.sort_unstable();
+            ips.dedup();
+            if !ips.is_empty() {
+                log::info!(
+                    "[tun] fallback DNS {server} resolved {domain} -> {}",
+                    ips.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+                return Some(ips);
+            }
+        }
+    }
+    None
+}
+
+/// Build a standard RFC 1035 UDP DNS query without EDNS0 extensions.
+fn build_dns_query(domain: &str, qtype: u16, id: u16) -> Option<Vec<u8>> {
+    let trimmed = domain.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return None;
+    }
+
+    let mut packet = Vec::with_capacity(trimmed.len() + 18);
+    packet.extend_from_slice(&id.to_be_bytes());
+    packet.extend_from_slice(&0x0100u16.to_be_bytes()); // standard query, RD=1
+    packet.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+    packet.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT=0
+    packet.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+    packet.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
+
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        packet.push(label.len() as u8);
+        packet.extend_from_slice(label.as_bytes());
+    }
+    packet.push(0); // root label
+    packet.extend_from_slice(&qtype.to_be_bytes());
+    packet.extend_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
+    Some(packet)
+}
+
+fn skip_dns_name(packet: &[u8], mut offset: usize) -> Option<usize> {
+    let mut jumped = false;
+    let mut jumps = 0;
+    let mut next_offset = offset;
+    while offset < packet.len() {
+        let len = packet[offset];
+        if len == 0 {
+            if !jumped {
+                next_offset = offset + 1;
+            }
+            return Some(next_offset);
+        }
+        if (len & 0xC0) == 0xC0 {
+            if offset + 1 >= packet.len() {
+                return None;
+            }
+            if !jumped {
+                next_offset = offset + 2;
+                jumped = true;
+            }
+            let ptr = (((len & 0x3F) as usize) << 8) | (packet[offset + 1] as usize);
+            if ptr >= packet.len() {
+                return None;
+            }
+            offset = ptr;
+            jumps += 1;
+            if jumps > 32 {
+                return None;
+            }
+            continue;
+        }
+        if (len & 0xC0) != 0 {
+            return None;
+        }
+        let step = 1 + (len as usize);
+        if offset + step > packet.len() {
+            return None;
+        }
+        offset += step;
+        if !jumped {
+            next_offset = offset;
+        }
+    }
+    None
+}
+
+fn parse_dns_response(packet: &[u8], expected_id: u16) -> Vec<IpAddr> {
+    if packet.len() < 12 {
+        return Vec::new();
+    }
+    let id = u16::from_be_bytes([packet[0], packet[1]]);
+    if id != expected_id {
+        return Vec::new();
+    }
+    let flags = u16::from_be_bytes([packet[2], packet[3]]);
+    let is_response = (flags & 0x8000) != 0;
+    let rcode = flags & 0x000F;
+    if !is_response || rcode != 0 {
+        return Vec::new();
+    }
+
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+
+    let mut offset = 12;
+    for _ in 0..qdcount {
+        let Some(next) = skip_dns_name(packet, offset) else {
+            return Vec::new();
+        };
+        offset = next + 4; // QTYPE + QCLASS
+        if offset > packet.len() {
+            return Vec::new();
+        }
+    }
+
+    let mut ips = Vec::new();
+    for _ in 0..ancount {
+        let Some(next) = skip_dns_name(packet, offset) else {
+            break;
+        };
+        offset = next;
+        if offset + 10 > packet.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([packet[offset], packet[offset + 1]]);
+        let rclass = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+        let rdlength = u16::from_be_bytes([packet[offset + 8], packet[offset + 9]]) as usize;
+        offset += 10;
+        if offset + rdlength > packet.len() {
+            break;
+        }
+        if rclass == 1 && rtype == 1 && rdlength == 4 {
+            ips.push(IpAddr::V4(Ipv4Addr::new(
+                packet[offset],
+                packet[offset + 1],
+                packet[offset + 2],
+                packet[offset + 3],
+            )));
+        } else if rclass == 1 && rtype == 28 && rdlength == 16 {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&packet[offset..offset + 16]);
+            ips.push(IpAddr::V6(Ipv6Addr::from(octets)));
+        }
+        offset += rdlength;
+    }
+    ips
 }
 
 fn exclude_ips_from_tun_routes(
@@ -647,6 +865,122 @@ mod tests {
         assert_eq!(parse_metrics_or_api_port(legacy_api), Some(10810));
 
         assert_eq!(parse_metrics_or_api_port("{}"), None);
+    }
+
+    #[test]
+    fn dns_query_and_cname_a_response_roundtrip() {
+        let query = build_dns_query("us02.entry.example.com", 1, 0x1234).unwrap();
+        assert_eq!(&query[0..2], &[0x12, 0x34]);
+        assert_eq!(&query[2..4], &[0x01, 0x00]); // RD=1
+        assert_eq!(&query[4..6], &[0x00, 0x01]); // QDCOUNT=1
+        assert_eq!(&query[10..12], &[0x00, 0x00]); // ARCOUNT=0 (no EDNS)
+
+        // Build a synthetic response with 1 CNAME + 1 A record using name compression.
+        let mut resp = Vec::new();
+        resp.extend_from_slice(&[0x12, 0x34]); // ID
+        resp.extend_from_slice(&[0x81, 0x80]); // QR=1, RD=1, RA=1, NOERROR
+        resp.extend_from_slice(&[0x00, 0x01]); // QDCOUNT=1
+        resp.extend_from_slice(&[0x00, 0x02]); // ANCOUNT=2
+        resp.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // NSCOUNT=0, ARCOUNT=0
+        resp.extend_from_slice(&query[12..]); // Question section
+
+        // Answer 1: CNAME -> target.example.com
+        resp.extend_from_slice(&[0xC0, 0x0C]); // pointer to question name
+        resp.extend_from_slice(&[0x00, 0x05]); // TYPE=CNAME
+        resp.extend_from_slice(&[0x00, 0x01]); // CLASS=IN
+        resp.extend_from_slice(&[0x00, 0x00, 0x01, 0x2C]); // TTL=300
+        let cname_rdata: &[u8] = &[6, b't', b'a', b'r', b'g', b'e', b't', 0xC0, 0x17];
+        resp.extend_from_slice(&(cname_rdata.len() as u16).to_be_bytes());
+        let cname_offset = resp.len();
+        resp.extend_from_slice(cname_rdata);
+
+        // Answer 2: A -> 14.23.28.111
+        resp.extend_from_slice(&[0xC0, cname_offset as u8]); // pointer to CNAME target
+        resp.extend_from_slice(&[0x00, 0x01]); // TYPE=A
+        resp.extend_from_slice(&[0x00, 0x01]); // CLASS=IN
+        resp.extend_from_slice(&[0x00, 0x00, 0x01, 0x2C]); // TTL=300
+        resp.extend_from_slice(&[0x00, 0x04]); // RDLENGTH=4
+        resp.extend_from_slice(&[14, 23, 28, 111]);
+
+        let ips = parse_dns_response(&resp, 0x1234);
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(14, 23, 28, 111))]);
+        assert!(parse_dns_response(&resp, 0x9999).is_empty());
+    }
+
+    #[test]
+    fn fallback_dns_resolves_via_local_udp_server() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let addr = server.local_addr().unwrap().to_string();
+
+        let handle = std::thread::spawn(move || {
+            let mut req = [0u8; 512];
+            let (len, peer) = server.recv_from(&mut req).unwrap();
+            let mut resp = Vec::new();
+            resp.extend_from_slice(&req[0..2]); // echo query ID
+            resp.extend_from_slice(&[0x81, 0x80]); // response, NOERROR
+            resp.extend_from_slice(&[0x00, 0x01]); // QDCOUNT=1
+            resp.extend_from_slice(&[0x00, 0x01]); // ANCOUNT=1
+            resp.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+            resp.extend_from_slice(&req[12..len]); // question
+            resp.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01]);
+            resp.extend_from_slice(&[0x00, 0x00, 0x00, 0x3C, 0x00, 0x04]);
+            resp.extend_from_slice(&[203, 0, 113, 42]);
+            server.send_to(&resp, peer).unwrap();
+        });
+
+        let ips = resolve_via_fallback_dns("proxy.example.com", &[addr.as_str()]).unwrap();
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42))]);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn fallback_dns_isolates_sockets_after_timeout() {
+        let slow = UdpSocket::bind("127.0.0.1:0").unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let slow_addr = slow.local_addr().unwrap().to_string();
+
+        let fast = UdpSocket::bind("127.0.0.1:0").unwrap();
+        fast.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let fast_addr = fast.local_addr().unwrap().to_string();
+
+        let slow_handle = std::thread::spawn(move || {
+            let mut req = [0u8; 512];
+            let (len, peer) = slow.recv_from(&mut req).unwrap();
+            std::thread::sleep(Duration::from_millis(1650));
+            let mut resp = Vec::new();
+            resp.extend_from_slice(&req[0..2]);
+            resp.extend_from_slice(&[0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
+            resp.extend_from_slice(&req[12..len]);
+            resp.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01]);
+            resp.extend_from_slice(&[0x00, 0x00, 0x00, 0x3C, 0x00, 0x04]);
+            resp.extend_from_slice(&[198, 51, 100, 9]);
+            let _ = slow.send_to(&resp, peer);
+        });
+
+        let fast_handle = std::thread::spawn(move || {
+            let mut req = [0u8; 512];
+            let (len, peer) = fast.recv_from(&mut req).unwrap();
+            let mut resp = Vec::new();
+            resp.extend_from_slice(&req[0..2]);
+            resp.extend_from_slice(&[0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
+            resp.extend_from_slice(&req[12..len]);
+            resp.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01]);
+            resp.extend_from_slice(&[0x00, 0x00, 0x00, 0x3C, 0x00, 0x04]);
+            resp.extend_from_slice(&[203, 0, 113, 77]);
+            fast.send_to(&resp, peer).unwrap();
+        });
+
+        let ips = resolve_via_fallback_dns(
+            "proxy.example.com",
+            &[slow_addr.as_str(), fast_addr.as_str()],
+        )
+        .unwrap();
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(203, 0, 113, 77))]);
+        slow_handle.join().unwrap();
+        fast_handle.join().unwrap();
     }
 
     fn routes_contain(routes: &[serde_json::Value], address: IpAddr) -> bool {
