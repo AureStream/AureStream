@@ -1326,14 +1326,33 @@ pub async fn engine_start(
     Ok(engine.last_payload())
 }
 
+fn tun_state_str(state: TunServiceState) -> &'static str {
+    match state {
+        TunServiceState::NotInstalled => "notInstalled",
+        TunServiceState::Ready => "ready",
+        TunServiceState::Running => "running",
+    }
+}
+
 /// Probe elevated TUN helper (for UI enablement / error copy).
 #[tauri::command]
 pub fn engine_probe_tun() -> String {
-    match platform_tun::probe() {
-        TunServiceState::NotInstalled => "notInstalled".into(),
-        TunServiceState::Ready => "ready".into(),
-        TunServiceState::Running => "running".into(),
-    }
+    tun_state_str(platform_tun::probe()).into()
+}
+
+/// Install or repair elevated TUN helper/service (may prompt admin once).
+#[tauri::command]
+pub async fn engine_install_helper(engine: State<'_, EngineAppState>) -> Result<String, String> {
+    let _guard = engine.gate.lock().await;
+    log::info!("engine_install_helper");
+
+    let state = tokio::task::spawn_blocking(platform_tun::ensure_installed)
+        .await
+        .map_err(|e| format!("安装虚拟网卡组件任务异常: {e}"))?
+        .map_err(|e| e.message)?;
+
+    log::info!("engine_install_helper ok state={state:?}");
+    Ok(tun_state_str(state).into())
 }
 
 /// Uninstall elevated TUN helper/service (macOS SMJobBless / Windows SCM).

@@ -12,7 +12,8 @@ mod window_util;
 use commands::{
     auth_login, auth_logout, auth_password_reset, auth_password_reset_verify, auth_register,
     auth_restore, auth_verify, auto_connect_on_startup, cleanup_on_exit, engine_get_state,
-    engine_probe_tun, engine_select_node, engine_start, engine_stop, engine_uninstall_helper,
+    engine_install_helper, engine_probe_tun, engine_select_node, engine_start, engine_stop,
+    engine_uninstall_helper,
     ping_nodes, reconcile_stale_runtime, spawn_engine_health_monitor, spawn_traffic_reporter,
     spawn_traffic_sampler, subs_list, subs_sync, EngineAppState,
 };
@@ -126,6 +127,7 @@ pub fn run() {
             engine_select_node,
             engine_get_state,
             engine_probe_tun,
+            engine_install_helper,
             engine_uninstall_helper,
             ping_nodes,
             settings_get,

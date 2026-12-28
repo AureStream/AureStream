@@ -7,5 +7,6 @@ commands.allow = [
   "engine_select_node",
   "engine_get_state",
   "engine_probe_tun",
+  "engine_install_helper",
   "engine_uninstall_helper"
 ]

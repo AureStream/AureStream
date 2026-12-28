@@ -220,7 +220,12 @@ export async function engineProbeTun(): Promise<"notInstalled" | "ready" | "runn
   return invoke<string>("engine_probe_tun");
 }
 
-/** Uninstall elevated TUN helper/service (macOS / Windows). May prompt admin once. */
+/** Install or repair elevated TUN helper/service. May prompt admin once. */
+export async function engineInstallHelper(): Promise<"notInstalled" | "ready" | "running" | string> {
+  return invoke<string>("engine_install_helper");
+}
+
+/** Uninstall elevated TUN helper/service (macOS / Windows / Linux). May prompt admin once. */
 export async function engineUninstallHelper(): Promise<void> {
   await invoke("engine_uninstall_helper");
 }

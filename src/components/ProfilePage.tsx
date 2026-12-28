@@ -11,6 +11,7 @@ import MobileTopBar from "@/components/MobileTopBar"
 import { Switch } from "@/components/ui/switch"
 import { APP_VERSION, formatAppVersionLabel } from "@/lib/app-version"
 import {
+  engineInstallHelper,
   engineProbeTun,
   engineUninstallHelper,
   onSettingsChanged,
@@ -79,6 +80,7 @@ export default function ProfilePage() {
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [savingSettings, setSavingSettings] = useState(false)
   const [tunHelperReady, setTunHelperReady] = useState(false)
+  const [installingHelper, setInstallingHelper] = useState(false)
   const [uninstallingHelper, setUninstallingHelper] = useState(false)
 
   useEffect(() => {
@@ -139,11 +141,29 @@ export default function ProfilePage() {
     }
   }
 
+  const handleInstallHelper = async () => {
+    if (installingHelper || uninstallingHelper) return
+    setInstallingHelper(true)
+    try {
+      const s = await engineInstallHelper()
+      setTunHelperReady(s === "ready" || s === "running")
+      showInfo(
+        "虚拟网卡组件已安装就绪，可在首页开启虚拟网卡模式使用。",
+        "安装完成",
+      )
+      void refreshTunHelper()
+    } catch (err) {
+      showErrorFromUnknown(err, "安装虚拟网卡组件失败", "安装失败")
+    } finally {
+      setInstallingHelper(false)
+    }
+  }
+
   const handleUninstallHelper = async () => {
     const ok = await showConfirm({
       title: "卸载虚拟网卡组件",
       message:
-        "将卸载虚拟网卡特权组件：\n• macOS：SMJobBless Helper\n• Windows：TUN 系统服务\n• Linux：pkexec Helper + polkit\n\n卸载后需重新开启虚拟网卡才会再次安装。",
+        "将卸载虚拟网卡特权组件：\n• macOS：SMJobBless Helper\n• Windows：TUN 系统服务\n• Linux：systemd 服务 + polkit 策略\n\n卸载后可点击「安装」或重新开启虚拟网卡再次安装。",
       kind: "error",
       confirmLabel: "确认卸载",
     })
@@ -442,12 +462,21 @@ export default function ProfilePage() {
                     <button
                       type="button"
                       onClick={() => void handleUninstallHelper()}
-                      disabled={uninstallingHelper}
+                      disabled={uninstallingHelper || installingHelper}
                       className="inline-flex shrink-0 cursor-pointer items-center rounded-full border border-border bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#6b7280] transition-all hover:bg-muted active:scale-95 disabled:opacity-60 dark:bg-card dark:text-muted-foreground"
                     >
                       {uninstallingHelper ? "卸载中…" : "卸载"}
                     </button>
-                  ) : null}
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleInstallHelper()}
+                      disabled={installingHelper || uninstallingHelper}
+                      className="inline-flex shrink-0 cursor-pointer items-center rounded-full border border-border bg-white px-2.5 py-0.5 text-[11px] font-medium text-[var(--auth-accent)] transition-all hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--auth-accent)]/40 active:scale-95 disabled:opacity-60 dark:bg-card"
+                    >
+                      {installingHelper ? "安装中…" : "安装"}
+                    </button>
+                  )}
                 </div>
               </div>
 

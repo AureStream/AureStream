@@ -28,6 +28,10 @@ const SERVICE_UNIT_PATH: &str = "/etc/systemd/system/aurestream-tun.service";
 const ORPHAN_TIMER_UNIT: &str = "aurestream-tun-orphan.timer";
 const ORPHAN_SERVICE_UNIT: &str = "aurestream-tun-orphan.service";
 const SYSTEMD_DIR: &str = "/etc/systemd/system";
+const POLKIT_ACTIONS_DIR: &str = "/usr/share/polkit-1/actions";
+const POLKIT_RULES_DIR: &str = "/etc/polkit-1/rules.d";
+const POLKIT_POLICY_FILE: &str = "com.root.aurestream.policy";
+const POLKIT_RULES_FILE: &str = "49-aurestream.rules";
 const API_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const SD_LISTEN_FDS_START: i32 = 3;
 
@@ -632,32 +636,76 @@ fn validate_dns(server: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':'))
 }
 
+fn write_file_mode_644(path: &Path, content: &str) -> Result<(), String> {
+    fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+    Ok(())
+}
+
+fn write_install_files(
+    systemd_dir: &Path,
+    polkit_actions_dir: &Path,
+    polkit_rules_dir: &Path,
+) -> Result<(), String> {
+    fs::create_dir_all(systemd_dir)
+        .map_err(|e| format!("create {}: {e}", systemd_dir.display()))?;
+    fs::create_dir_all(polkit_actions_dir)
+        .map_err(|e| format!("create {}: {e}", polkit_actions_dir.display()))?;
+    fs::create_dir_all(polkit_rules_dir)
+        .map_err(|e| format!("create {}: {e}", polkit_rules_dir.display()))?;
+
+    write_file_mode_644(&systemd_dir.join("aurestream-tun.socket"), SOCKET_UNIT)?;
+    write_file_mode_644(&systemd_dir.join("aurestream-tun.service"), SERVICE_UNIT)?;
+    write_orphan_units_to(systemd_dir)?;
+    write_file_mode_644(&polkit_actions_dir.join(POLKIT_POLICY_FILE), POLKIT_POLICY)?;
+    write_file_mode_644(&polkit_rules_dir.join(POLKIT_RULES_FILE), POLKIT_RULES)?;
+    Ok(())
+}
+
+fn run_systemctl(args: &[&str]) -> Result<(), String> {
+    let output = Command::new("systemctl")
+        .args(args)
+        .output()
+        .map_err(|e| format!("systemctl {} failed: {e}", args.join(" ")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "systemctl {} failed (exit {}): {}{}",
+            args.join(" "),
+            output.status.code().unwrap_or(-1),
+            stderr.trim(),
+            stdout.trim()
+        ));
+    }
+    Ok(())
+}
+
 fn install_units() -> Result<(), String> {
     ensure_runtime_dir_world_traversable();
-    fs::create_dir_all(SYSTEMD_DIR).map_err(|e| e.to_string())?;
-    fs::write(SOCKET_UNIT_PATH, SOCKET_UNIT).map_err(|e| e.to_string())?;
-    fs::write(SERVICE_UNIT_PATH, SERVICE_UNIT).map_err(|e| e.to_string())?;
-    write_orphan_units()?;
-    let _ = Command::new("systemctl").arg("daemon-reload").status();
-    let _ = Command::new("systemctl")
-        .args(["enable", "--now", "aurestream-tun.socket"])
-        .status();
+    write_install_files(
+        Path::new(SYSTEMD_DIR),
+        Path::new(POLKIT_ACTIONS_DIR),
+        Path::new(POLKIT_RULES_DIR),
+    )?;
+    run_systemctl(&["daemon-reload"])?;
+    run_systemctl(&["enable", "--now", "aurestream-tun.socket"])?;
     let _ = Command::new("systemctl")
         .args(["enable", "--now", ORPHAN_TIMER_UNIT])
         .status();
     Ok(())
 }
 
-fn write_orphan_units() -> Result<(), String> {
+fn write_orphan_units_to(systemd_dir: &Path) -> Result<(), String> {
     let service = format!(
         "[Unit]\nDescription=AureStream TUN helper orphan cleanup\nConditionPathExists={HELPER_DIR}/aurestream-tun-helper\n\n[Service]\nType=oneshot\nExecStart={HELPER_DIR}/aurestream-tun-helper orphan-check\n"
     );
     let timer = format!(
         "[Unit]\nDescription=Periodic AureStream TUN helper orphan check\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=30min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
     );
-    fs::write(format!("{SYSTEMD_DIR}/{ORPHAN_SERVICE_UNIT}"), service)
-        .map_err(|e| e.to_string())?;
-    fs::write(format!("{SYSTEMD_DIR}/{ORPHAN_TIMER_UNIT}"), timer).map_err(|e| e.to_string())?;
+    write_file_mode_644(&systemd_dir.join(ORPHAN_SERVICE_UNIT), &service)?;
+    write_file_mode_644(&systemd_dir.join(ORPHAN_TIMER_UNIT), &timer)?;
     Ok(())
 }
 
@@ -718,33 +766,10 @@ fn is_main_app_present() -> bool {
     false
 }
 
-const SOCKET_UNIT: &str = r#"[Unit]
-Description=AureStream TUN control socket
-
-[Socket]
-ListenStream=/run/aurestream-tun/app.sock
-SocketMode=0666
-DirectoryMode=0755
-RemoveOnStop=true
-
-[Install]
-WantedBy=sockets.target
-"#;
-
-const SERVICE_UNIT: &str = r#"[Unit]
-Description=AureStream TUN helper
-Requires=aurestream-tun.socket
-After=network-online.target aurestream-tun.socket
-
-[Service]
-Type=simple
-ExecStartPre=-/bin/sh -c 'mkdir -p /run/aurestream-tun && chmod 755 /run/aurestream-tun'
-ExecStart=/usr/lib/AureStream/aurestream-tun-helper serve
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-"#;
+const SOCKET_UNIT: &str = include_str!("../../linux-helper/aurestream-tun.socket");
+const SERVICE_UNIT: &str = include_str!("../../linux-helper/aurestream-tun.service");
+const POLKIT_POLICY: &str = include_str!("../../linux-helper/com.root.aurestream.policy");
+const POLKIT_RULES: &str = include_str!("../../linux-helper/49-aurestream.rules");
 
 #[cfg(test)]
 mod tests {
@@ -795,5 +820,37 @@ mod tests {
         assert!(validate_dns("1.1.1.1"));
         assert!(validate_dns("2001:db8::1"));
         assert!(!validate_dns("1.1.1.1;reboot"));
+    }
+
+    #[test]
+    fn install_files_writes_systemd_and_polkit_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let systemd_dir = dir.path().join("systemd");
+        let actions_dir = dir.path().join("polkit-actions");
+        let rules_dir = dir.path().join("polkit-rules");
+
+        write_install_files(&systemd_dir, &actions_dir, &rules_dir).unwrap();
+
+        let socket = fs::read_to_string(systemd_dir.join("aurestream-tun.socket")).unwrap();
+        assert_eq!(socket, SOCKET_UNIT);
+        assert!(socket.contains("ListenStream=/run/aurestream-tun/app.sock"));
+
+        let service = fs::read_to_string(systemd_dir.join("aurestream-tun.service")).unwrap();
+        assert_eq!(service, SERVICE_UNIT);
+        assert!(service.contains("aurestream-tun-helper serve"));
+
+        let orphan_service = fs::read_to_string(systemd_dir.join(ORPHAN_SERVICE_UNIT)).unwrap();
+        assert!(orphan_service.contains("orphan-check"));
+
+        let orphan_timer = fs::read_to_string(systemd_dir.join(ORPHAN_TIMER_UNIT)).unwrap();
+        assert!(orphan_timer.contains("OnUnitActiveSec=30min"));
+
+        let policy = fs::read_to_string(actions_dir.join(POLKIT_POLICY_FILE)).unwrap();
+        assert_eq!(policy, POLKIT_POLICY);
+        assert!(policy.contains("com.root.aurestream.run-privileged"));
+
+        let rules = fs::read_to_string(rules_dir.join(POLKIT_RULES_FILE)).unwrap();
+        assert_eq!(rules, POLKIT_RULES);
+        assert!(rules.contains("49-aurestream") || rules.contains("com.root.aurestream.run-privileged"));
     }
 }

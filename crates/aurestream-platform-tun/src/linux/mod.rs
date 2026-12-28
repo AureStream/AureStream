@@ -55,13 +55,24 @@ fn control_plane_installed() -> bool {
     protocol::socket_path().exists() || Path::new(SOCKET_UNIT).is_file()
 }
 
-pub fn start_tun(
-    config_path: &Path,
-    _libxray_path: &Path,
-    dns_hijack: &str,
-    _asset_dir: Option<&Path>,
-) -> Result<(), TunError> {
-    if !helper_path().is_file() {
+fn format_pkexec_install_error(code: Option<i32>, stderr: &str, stdout: &str) -> String {
+    if code == Some(126) {
+        return "已取消管理员授权，未能安装虚拟网卡组件".into();
+    }
+    let detail = format!("{}{}", stderr.trim(), stdout.trim());
+    if detail.is_empty() {
+        format!(
+            "安装虚拟网卡组件失败（需管理员授权，exit {}）",
+            code.unwrap_or(-1)
+        )
+    } else {
+        format!("安装虚拟网卡组件失败（需管理员授权）: {detail}")
+    }
+}
+
+pub fn ensure_installed() -> Result<TunServiceState, TunError> {
+    let helper = helper_path();
+    if !helper.is_file() {
         return Err(not_installed_error());
     }
     if !TRUSTED_LIBXRAY_PATHS
@@ -73,12 +84,59 @@ pub fn start_tun(
             "虚拟网卡组件版本过旧。请运行 scripts/install-linux-tun-helper.sh 安装当前 Helper 和 libXray.so。",
         ));
     }
-    if !control_plane_installed() {
+    if let Ok(state) = client::status() {
+        return Ok(if state == "running" {
+            TunServiceState::Running
+        } else {
+            TunServiceState::Ready
+        });
+    }
+
+    log::info!("[tun/linux] pkexec install-units {}", helper.display());
+    let output = std::process::Command::new("pkexec")
+        .arg(helper.as_os_str())
+        .arg("install-units")
+        .output()
+        .map_err(|e| {
+            TunError::failed(
+                "helper_install",
+                format!("无法调用 pkexec 安装虚拟网卡组件: {e}"),
+            )
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
         return Err(TunError::failed(
-            "tun_socket_missing",
-            "虚拟网卡控制服务未安装。请重新运行 scripts/install-linux-tun-helper.sh 或使用 deb/rpm 安装包。",
+            "helper_install",
+            format_pkexec_install_error(output.status.code(), &stderr, &stdout),
         ));
     }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if client::status().is_ok() || protocol::socket_path().exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    let state = probe();
+    match state {
+        TunServiceState::Ready | TunServiceState::Running => Ok(state),
+        TunServiceState::NotInstalled => Err(TunError::failed(
+            "helper_install",
+            "虚拟网卡控制服务启动失败，请检查 systemd 服务状态（aurestream-tun.socket）。",
+        )),
+    }
+}
+
+pub fn start_tun(
+    config_path: &Path,
+    _libxray_path: &Path,
+    dns_hijack: &str,
+    _asset_dir: Option<&Path>,
+) -> Result<(), TunError> {
+    ensure_installed()?;
 
     let iface = detect_active_iface().map_err(|e| {
         TunError::failed(
@@ -290,4 +348,23 @@ fn capture_original_dns(iface: &str) -> Result<String, String> {
 fn parse_api_port_from_config(path: &Path) -> Option<u16> {
     let raw = std::fs::read_to_string(path).ok()?;
     crate::config_patch::parse_metrics_or_api_port(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_pkexec_install_error_handles_cancel_and_failure() {
+        let cancelled = format_pkexec_install_error(Some(126), "Dismissed", "");
+        assert!(cancelled.contains("已取消管理员授权"), "{cancelled}");
+        assert!(!cancelled.contains("aurestream-tun-helper"), "{cancelled}");
+
+        let failed = format_pkexec_install_error(Some(1), "permission denied\n", "");
+        assert!(
+            failed.contains("安装虚拟网卡组件失败") && failed.contains("permission denied"),
+            "{failed}"
+        );
+        assert!(!failed.contains("aurestream-tun-helper"), "{failed}");
+    }
 }

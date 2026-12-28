@@ -74,10 +74,14 @@ pub fn probe() -> TunServiceState {
 
 /// Ensure elevated helper/service is installed when possible.
 ///
-/// - Linux: helper must already be on disk (deb/rpm / install script).
+/// - Linux: may prompt via `pkexec` to reinstall systemd units and polkit files when the helper binary and `libXray.so` are present.
 /// - Windows: may prompt UAC once to install/upgrade `tun-service`.
 /// - macOS: may prompt once via SMJobBless to install privileged helper.
 pub fn ensure_installed() -> Result<TunServiceState, TunError> {
+    #[cfg(target_os = "linux")]
+    {
+        return linux::ensure_installed();
+    }
     #[cfg(target_os = "windows")]
     {
         return windows::ensure_installed();
@@ -86,7 +90,7 @@ pub fn ensure_installed() -> Result<TunServiceState, TunError> {
     {
         return macos::ensure_installed();
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let state = probe();
         match state {
