@@ -208,7 +208,8 @@ fn is_allowed_config_path(path: &Path) -> bool {
         && parts[3].eq_ignore_ascii_case("AppData")
         && (parts[4].eq_ignore_ascii_case("Roaming") || parts[4].eq_ignore_ascii_case("Local"))
         && parts[5].eq_ignore_ascii_case("com.root.aurestream")
-        && parts[6].eq_ignore_ascii_case("xray-config.json")
+        && (parts[6].eq_ignore_ascii_case("sing-box-config.json")
+            || parts[6].eq_ignore_ascii_case("kernel-config.json"))
 }
 
 fn validate_config_path(config_path: &str) -> Result<PathBuf, String> {
@@ -865,29 +866,29 @@ mod tests {
     #[test]
     fn config_path_allowlist_accepts_only_app_data_config() {
         assert!(is_allowed_config_path(Path::new(
-            r"C:\Users\alice\AppData\Roaming\com.root.aurestream\xray-config.json"
+            r"C:\Users\alice\AppData\Roaming\com.root.aurestream\sing-box-config.json"
         )));
         assert!(is_allowed_config_path(Path::new(
-            r"\\?\D:\Users\alice\AppData\Local\com.root.aurestream\xray-config.json"
+            r"\\?\D:\Users\alice\AppData\Local\com.root.aurestream\kernel-config.json"
         )));
         assert!(!is_allowed_config_path(Path::new(
             r"C:\Users\alice\AppData\Local\com.root.aurestream\other.json"
         )));
         assert!(!is_allowed_config_path(Path::new(
-            r"C:\Temp\com.root.aurestream\xray-config.json"
+            r"C:\Temp\com.root.aurestream\sing-box-config.json"
         )));
     }
 
     #[test]
     fn config_path_allowlist_rejects_escape_and_unc_paths() {
         assert!(!is_allowed_config_path(Path::new(
-            r"C:\Users\alice\AppData\Local\com.root.aurestream\..\evil\xray-config.json"
+            r"C:\Users\alice\AppData\Local\com.root.aurestream\..\evil\sing-box-config.json"
         )));
         assert!(!is_allowed_config_path(Path::new(
-            r"\\server\share\Users\alice\AppData\Local\com.root.aurestream\xray-config.json"
+            r"\\server\share\Users\alice\AppData\Local\com.root.aurestream\sing-box-config.json"
         )));
         assert!(!is_allowed_config_path(Path::new(
-            r"C:\Users\alice\AppData\LocalLow\com.root.aurestream\xray-config.json"
+            r"C:\Users\alice\AppData\LocalLow\com.root.aurestream\sing-box-config.json"
         )));
     }
 }

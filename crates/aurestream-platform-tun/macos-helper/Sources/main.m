@@ -838,9 +838,9 @@ static NSString *installTunRoutesFromConfig(NSString *configPath,
 }
 
 // ------------------------------------------------------------------
-// stopSingBox
+// Forward declarations
 // ------------------------------------------------------------------
-static void reapSingBoxPid(pid_t pid) {
+static void reapSingBoxPid(pid_t pid);
 
 // ============================================================================
 // Service
@@ -900,8 +900,6 @@ static void reapSingBoxPid(pid_t pid) {
 - (void)pingWithReply:(void (^)(NSString *))reply {
     reply([NSString stringWithFormat:@"pong pid=%d uid=%d", getpid(), getuid()]);
 }
-
-static void reapSingBoxPid(pid_t pid);
 
 // ------------------------------------------------------------------
 // startSingBox

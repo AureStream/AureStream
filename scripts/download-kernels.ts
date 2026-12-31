@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import unzipper from "unzipper";
 
 const SINGBOX_VERSION = process.env.SINGBOX_VERSION?.trim() || "1.14.12";
 const ROOT = process.cwd();
@@ -73,6 +74,18 @@ function findFileRecursive(dir: string, targetName: string): string | null {
   return null;
 }
 
+async function extractBinaryFromZip(archivePath: string, binName: string, destBin: string) {
+  const directory = await unzipper.Open.file(archivePath);
+  const entry = directory.files.find((file) => {
+    const normalized = file.path.replace(/\\/g, "/");
+    return file.type === "File" && (normalized === binName || normalized.endsWith(`/${binName}`));
+  });
+  if (!entry) {
+    throw new Error(`Could not locate ${binName} inside ${path.basename(archivePath)}`);
+  }
+  fs.writeFileSync(destBin, await entry.buffer());
+}
+
 function stageWindowsWintun(rustTarget: string | null) {
   const target =
     rustTarget ||
@@ -109,19 +122,15 @@ async function main() {
       console.log(`Downloading ${url}`);
       fs.writeFileSync(archivePath, await downloadBuffer(url));
       if (isZip) {
-        execFileSync("powershell", [
-          "-NoProfile",
-          "-Command",
-          `Expand-Archive -Force '${archivePath}' '${tmpDir}'`,
-        ]);
+        await extractBinaryFromZip(archivePath, binName, destBin);
       } else {
         execFileSync("tar", ["-xzf", archivePath, "-C", tmpDir]);
+        const extracted = findFileRecursive(tmpDir, binName);
+        if (!extracted) {
+          throw new Error(`Could not locate ${binName} inside ${archiveName}`);
+        }
+        fs.copyFileSync(extracted, destBin);
       }
-      const extracted = findFileRecursive(tmpDir, binName);
-      if (!extracted) {
-        throw new Error(`Could not locate ${binName} inside ${archiveName}`);
-      }
-      fs.copyFileSync(extracted, destBin);
       if (process.platform !== "win32") {
         fs.chmodSync(destBin, 0o755);
       }
