@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { getVersion } from "@tauri-apps/api/app"
-import { RefreshCw, Shield, Zap, Cpu } from "lucide-react"
+import { Cpu, Info, LogOut, RefreshCw, Server, Shield, Zap } from "lucide-react"
 import { useAlert } from "@/contexts/AlertContext"
 import { useAuth } from "@/contexts/AuthContext"
 import { useEngine } from "@/contexts/EngineContext"
@@ -24,30 +24,11 @@ import {
 } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
 
-const Icons = {
-  LogOut: () => (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-      <polyline points="16 17 21 12 16 7" />
-      <line x1="21" y1="12" x2="9" y2="12" />
-    </svg>
-  ),
-  Server: () => (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
-      <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
-      <line x1="6" x2="6.01" y1="6" y2="6" />
-      <line x1="6" x2="6.01" y1="18" y2="18" />
-    </svg>
-  ),
-  Info: () => (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <circle cx="12" cy="12" r="10" />
-      <path d="M12 16v-4" />
-      <path d="M12 8h.01" />
-    </svg>
-  ),
-}
+const MODE_OPTIONS: { id: AutoConnectMode; label: string }[] = [
+  { id: "last", label: "上次使用" },
+  { id: "system", label: "系统代理" },
+  { id: "tun", label: "虚拟网卡" },
+]
 
 export default function ProfilePage() {
   const navigate = useNavigate()
@@ -166,18 +147,15 @@ export default function ProfilePage() {
     }
   }
 
-  const modeOptions: { id: AutoConnectMode; label: string }[] = [
-    { id: "last", label: "上次使用" },
-    { id: "system", label: "系统代理" },
-    { id: "tun", label: "虚拟网卡" },
-  ]
-
   const emailUser = user?.email ?? "User"
   const displayName = emailUser.split("@")[0]
 
   const sub =
     (activeId && subscriptions.find((s) => s.id === activeId)) || subscriptions[0] || null
   const hasSub = Boolean(sub)
+
+  const activeAutoModeLabel =
+    MODE_OPTIONS.find((opt) => opt.id === settings?.autoConnectMode)?.label ?? "上次使用"
 
   const handleManualSync = async () => {
     if (syncing) return
@@ -188,9 +166,11 @@ export default function ProfilePage() {
     if (!updater || updater.isChecking) return
     try {
       const update = await updater.checkForUpdate({ interactive: true })
-      showToast(update
-        ? { message: `发现新版本 v${update.version}，点击更新按钮安装`, kind: "success" }
-        : { message: `当前已是最新版本 (${appVersion})`, kind: "info" })
+      showToast(
+        update
+          ? { message: `发现新版本 v${update.version}，点击更新按钮安装`, kind: "success" }
+          : { message: `当前已是最新版本 (${appVersion})`, kind: "info" },
+      )
     } catch (err) {
       showToast({
         message: `检查更新失败：${err instanceof Error ? err.message : String(err)}。若网络受限，请连接节点后再试。`,
@@ -214,226 +194,254 @@ export default function ProfilePage() {
   const isSyncBusy = syncing
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#fafbfc] animate-fade-in dark:bg-background">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#f5f7fa] animate-fade-in dark:bg-background">
       <MobileTopBar onBack={() => navigate("/")} title="个人中心" />
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-5 pt-2">
-        <div className="flex flex-col gap-3.5">
-          {/* User Account Header Card */}
-          <section className="flex items-center gap-3 rounded-[1.15rem] border border-[#eceef1] bg-white px-4 py-3 shadow-[0_2px_8px_rgba(15,23,42,0.03)] dark:border-border dark:bg-card">
-            <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-full border border-white/80 bg-[#f1f2f4] shadow-sm dark:border-border dark:bg-muted">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-5 pt-3">
+        {/* Account Card */}
+        <section className="flex items-center gap-3.5 rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-border dark:bg-card">
+          <div className="relative size-11 shrink-0">
+            <div className="size-11 overflow-hidden rounded-full bg-slate-50 ring-1 ring-slate-200/80 dark:bg-muted dark:ring-border">
               <img src="/avatar.svg" alt="" className="h-full w-full object-cover" />
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <h2 className="truncate text-[15px] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
-                  {displayName}
-                </h2>
+            <span
+              className={cn(
+                "absolute -bottom-0.5 -right-0.5 size-3 rounded-full ring-2 ring-white dark:ring-card",
+                hasSub ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-600",
+              )}
+              aria-hidden
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-[15px] font-semibold tracking-tight text-slate-900 dark:text-foreground">
+              {displayName}
+            </h2>
+            <p className="mt-0.5 truncate text-[12px] text-slate-400 dark:text-muted-foreground">
+              {emailUser}
+            </p>
+          </div>
+          <span
+            className={cn(
+              "inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium",
+              hasSub
+                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                : "bg-slate-100 text-slate-500 dark:bg-muted dark:text-muted-foreground",
+            )}
+          >
+            {hasSub ? "订阅有效" : "未激活"}
+          </span>
+        </section>
+
+        {/* Connection & Subscription Group */}
+        <section>
+          <h3 className="mb-1.5 px-1.5 text-[11px] font-medium tracking-wide text-slate-400 dark:text-muted-foreground">
+            连接与订阅
+          </h3>
+          <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:divide-border/70 dark:border-border dark:bg-card">
+            {/* Nodes Sync Row */}
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                <Server className="size-4" strokeWidth={1.9} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px] font-medium text-slate-900 dark:text-foreground">
+                  节点订阅
+                </div>
+                <div className="text-[11.5px] text-slate-400 dark:text-muted-foreground">
+                  {nodes.length > 0 ? `${nodes.length} 个可用节点` : "暂无可用节点"}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleManualSync()}
+                disabled={isSyncBusy}
+                aria-label="同步订阅"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-emerald-50 px-2.5 text-[12px] font-medium text-emerald-700 transition-colors hover:bg-emerald-100/80 active:scale-[0.97] disabled:opacity-60 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+              >
+                <RefreshCw className={cn("size-3.5", isSyncBusy && "animate-spin")} />
+                <span>{isSyncBusy ? "同步中" : "同步"}</span>
+              </button>
+            </div>
+
+            {/* Auto-connect Row */}
+            <div className="px-3.5 py-3">
+              <div className="flex items-center gap-3">
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                  <Zap className="size-4" strokeWidth={1.9} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13.5px] font-medium text-slate-900 dark:text-foreground">
+                    启动时自动连接
+                  </div>
+                  <div className="text-[11.5px] text-slate-400 dark:text-muted-foreground">
+                    {settings?.autoConnect ? `默认模式：${activeAutoModeLabel}` : "启动后手动连接"}
+                  </div>
+                </div>
+                <Switch
+                  size="sm"
+                  checked={Boolean(settings?.autoConnect)}
+                  disabled={!settings || savingSettings}
+                  onCheckedChange={(checked) => void handleUpdateSettings({ autoConnect: checked })}
+                  aria-label="启动时自动连接"
+                  className={cn(
+                    "focus-visible:ring-emerald-500/30",
+                    settings?.autoConnect ? "bg-emerald-500" : "bg-slate-200 dark:bg-slate-700",
+                  )}
+                />
+              </div>
+
+              {settings?.autoConnect ? (
+                <div className="mt-2.5 grid grid-cols-3 gap-0.5 rounded-xl bg-slate-100 p-0.5 dark:bg-muted/70">
+                  {MODE_OPTIONS.map((opt) => {
+                    const selected = settings.autoConnectMode === opt.id
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={savingSettings}
+                        onClick={() => void handleUpdateSettings({ autoConnectMode: opt.id })}
+                        className={cn(
+                          "cursor-pointer rounded-[10px] py-1.5 text-center text-[12px] font-medium transition-all",
+                          selected
+                            ? "bg-white text-slate-900 shadow-xs dark:bg-card dark:text-foreground"
+                            : "text-slate-500 hover:text-slate-700 dark:text-muted-foreground dark:hover:text-foreground",
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </section>
+
+        {/* System & Kernel Group */}
+        <section>
+          <h3 className="mb-1.5 px-1.5 text-[11px] font-medium tracking-wide text-slate-400 dark:text-muted-foreground">
+            系统与内核
+          </h3>
+          <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:divide-border/70 dark:border-border dark:bg-card">
+            {/* Kernel Status Row */}
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-teal-500/10 text-teal-600 dark:text-teal-400">
+                <Cpu className="size-4" strokeWidth={1.9} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px] font-medium text-slate-900 dark:text-foreground">
+                  代理内核
+                </div>
+                <div className="truncate font-mono text-[11.5px] text-slate-400 dark:text-muted-foreground">
+                  {kernelStatus?.displayName ?? "sing-box"}
+                  {kernelStatus?.version ? ` ${kernelStatus.version}` : ""}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
                 <span
                   className={cn(
-                    "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                    hasSub
-                      ? "bg-[var(--auth-accent)]/10 text-[var(--auth-accent)]"
-                      : "bg-[#8b93a0]/10 text-[#8b93a0]",
+                    "size-1.5 rounded-full",
+                    kernelStatus?.installed ? "bg-emerald-500" : "bg-amber-500",
+                  )}
+                  aria-hidden
+                />
+                <span
+                  className={cn(
+                    "text-[12px] font-medium",
+                    kernelStatus?.installed
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-amber-600 dark:text-amber-400",
                   )}
                 >
-                  {hasSub ? "订阅有效" : "未激活订阅"}
+                  {kernelStatus?.installed ? "已就绪" : "未下载"}
                 </span>
               </div>
-              <p className="truncate text-[12px] font-medium text-[#8b93a0]">{emailUser}</p>
-            </div>
-          </section>
-
-          {/* Details & Information Card */}
-          <section className="relative overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
-            {/* Soft decorative glow */}
-            <div
-              aria-hidden
-              className="pointer-events-none absolute -bottom-6 -left-6 h-28 w-28 rounded-full bg-[var(--auth-accent)]/8 blur-xl"
-            />
-
-            {/* Header row */}
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="flex items-center gap-1.5">
-                <span className="size-2 rounded-full bg-[var(--auth-accent)]" />
-                <span className="text-[13px] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
-                  服务与设置
-                </span>
-              </div>
-              <span className="rounded-full bg-[var(--auth-accent)]/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--auth-accent)]">
-                {hasSub ? "正常运行" : "暂未连接"}
-              </span>
             </div>
 
-            {/* Details list */}
-            <div className="flex flex-col divide-y divide-[#f1f2f4] dark:divide-border/60">
-              <div className="flex items-center justify-between gap-2 py-2">
-                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
-                  <span className="text-[#8b93a0]">
-                    <Icons.Server />
-                  </span>
-                  <span className="text-[13px] font-medium">可用节点</span>
+            {/* Privileged TUN Helper Row */}
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-muted dark:text-slate-300">
+                <Shield className="size-4" strokeWidth={1.9} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px] font-medium text-slate-900 dark:text-foreground">
+                  虚拟网卡组件
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
-                    {nodes.length > 0 ? `${nodes.length} 个节点` : "暂无节点"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleManualSync()}
-                    disabled={isSyncBusy}
-                    aria-label="同步订阅"
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-white px-2.5 py-0.5 text-[11px] font-medium text-[var(--auth-accent)] transition-all hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--auth-accent)]/40 active:scale-95 disabled:opacity-60 dark:bg-card"
-                  >
-                    <RefreshCw className={cn("size-3", isSyncBusy && "animate-spin")} />
-                    <span>{isSyncBusy ? "同步中…" : "同步订阅"}</span>
-                  </button>
+                <div className="text-[11.5px] text-slate-400 dark:text-muted-foreground">
+                  {tunHelperReady ? "系统特权服务已就绪" : "尚未安装"}
                 </div>
               </div>
-
-              <div className="py-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
-                    <Zap className="size-4 text-[#8b93a0]" />
-                    <span className="text-[13px] font-medium">启动时自动连接</span>
-                  </div>
-                  <Switch
-                    size="sm"
-                    checked={Boolean(settings?.autoConnect)}
-                    disabled={!settings || savingSettings}
-                    onCheckedChange={(checked) => void handleUpdateSettings({ autoConnect: checked })}
-                    aria-label="启动时自动连接"
-                  />
+              {tunHelperReady ? (
+                <button
+                  type="button"
+                  onClick={() => void handleUninstallHelper()}
+                  disabled={uninstallingHelper}
+                  className="shrink-0 cursor-pointer rounded-lg px-2.5 py-1 text-[12px] font-medium text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 active:scale-[0.97] disabled:opacity-60 dark:text-muted-foreground dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                >
+                  {uninstallingHelper ? "卸载中…" : "卸载"}
+                </button>
+              ) : (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+                  <span className="text-[12px] font-medium text-amber-600 dark:text-amber-400">
+                    未安装
+                  </span>
                 </div>
-                {settings?.autoConnect ? (
-                  <div className="mt-2 grid grid-cols-3 gap-1.5">
-                    {modeOptions.map((opt) => {
-                      const selected = settings.autoConnectMode === opt.id
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={savingSettings}
-                          onClick={() => void handleUpdateSettings({ autoConnectMode: opt.id })}
-                          className={cn(
-                            "cursor-pointer rounded-lg py-1 text-center text-[11px] font-semibold transition-all",
-                            selected
-                              ? "bg-[var(--auth-accent)]/10 text-[var(--auth-accent)] ring-1 ring-[var(--auth-accent)]/30"
-                              : "bg-[#f3f4f6] text-[#6b7280] hover:bg-[#e9ebef] dark:bg-muted/60 dark:text-muted-foreground",
-                          )}
-                        >
-                          {opt.label}
-                        </button>
-                      )
-                    })}
-                  </div>
-                ) : null}
+              )}
+            </div>
+
+            {/* App Version Row */}
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-muted dark:text-slate-300">
+                <Info className="size-4" strokeWidth={1.9} />
               </div>
-
-              <div className="flex items-center justify-between gap-2 py-2">
-                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
-                  <Cpu className="size-4 text-[#8b93a0]" />
-                  <span className="text-[13px] font-medium">内核状态</span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13.5px] font-medium text-slate-900 dark:text-foreground">
+                  客户端版本
                 </div>
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
-                    {kernelStatus?.displayName ?? "sing-box"}
-                    {kernelStatus?.version ? ` ${kernelStatus.version}` : ""}
-                  </span>
-                  <span
-                    className={cn(
-                      "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold",
-                      kernelStatus?.installed
-                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-                    )}
-                  >
-                    {kernelStatus?.installed ? "已就绪" : "未下载"}
-                  </span>
+                <div className="font-mono text-[11.5px] text-slate-400 dark:text-muted-foreground">
+                  {appVersion}
                 </div>
               </div>
-
-              <div className="flex items-center justify-between gap-2 py-2">
-                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
-                  <Shield className="size-4 text-[#8b93a0]" />
-                  <span className="text-[13px] font-medium">特权网卡组件</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold",
-                      tunHelperReady
-                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-                    )}
-                  >
-                    {tunHelperReady ? "已就绪" : "未安装"}
-                  </span>
-                  {tunHelperReady ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleUninstallHelper()}
-                      disabled={uninstallingHelper}
-                      className="inline-flex shrink-0 cursor-pointer items-center rounded-full border border-border bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#6b7280] transition-all hover:bg-muted active:scale-95 disabled:opacity-60 dark:bg-card dark:text-muted-foreground"
-                    >
-                      {uninstallingHelper ? "卸载中…" : "卸载"}
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between py-2">
-                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
-                  <span className="text-[#8b93a0]">
-                    <Icons.Info />
-                  </span>
-                  <span className="text-[13px] font-medium">客户端版本</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
-                    {appVersion}
-                  </span>
-                  {updater && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updater.availableUpdate
-                          ? updater.openUpdateModal()
-                          : void handleCheckUpdate()
-                      }
-                      disabled={updater.isChecking}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all active:scale-95 disabled:opacity-60",
-                        updater.availableUpdate
-                          ? "border-[#118456]/30 bg-[#e9f8f0] text-[#118456] dark:bg-[#12382b] dark:text-[#5dd39e]"
-                          : "border-border bg-white text-[var(--auth-accent)] hover:bg-muted dark:bg-card",
-                      )}
-                    >
-                      <RefreshCw className={cn("size-3", updater.isChecking && "animate-spin")} />
-                      <span>
-                        {updater.isChecking
-                          ? "检测中…"
-                          : updater.availableUpdate
-                            ? `更新到 v${updater.availableUpdate.version}`
-                            : "检查更新"}
-                      </span>
-                    </button>
+              {updater ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updater.availableUpdate ? updater.openUpdateModal() : void handleCheckUpdate()
+                  }
+                  disabled={updater.isChecking}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-[12px] font-medium transition-colors active:scale-[0.97] disabled:opacity-60",
+                    updater.availableUpdate
+                      ? "bg-emerald-500 text-white hover:bg-emerald-600"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-muted dark:text-foreground dark:hover:bg-muted/80",
                   )}
-                </div>
-              </div>
+                >
+                  {updater.isChecking ? (
+                    <RefreshCw className="size-3.5 animate-spin" />
+                  ) : null}
+                  <span>
+                    {updater.isChecking
+                      ? "检查中"
+                      : updater.availableUpdate
+                        ? `更新 v${updater.availableUpdate.version}`
+                        : "检查更新"}
+                  </span>
+                </button>
+              ) : null}
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
 
-        {/* Bottom Single Logout Button */}
-        <div className="mx-auto mt-auto w-full max-w-[340px] pt-4">
+        {/* Logout Action Card */}
+        <div className="mt-auto pt-2">
           <button
             type="button"
             onClick={() => void handleLogout()}
             disabled={authLoading}
-            className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#fce8e8] text-[14px] font-bold text-[#e11d48] transition-all hover:bg-[#fbd5d5] active:scale-[0.98] disabled:opacity-60 dark:bg-rose-950/40 dark:text-rose-400 dark:hover:bg-rose-950/60"
+            className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border border-slate-200/80 bg-white text-[13.5px] font-semibold text-rose-600 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all hover:border-rose-200 hover:bg-rose-50/70 active:scale-[0.99] disabled:opacity-60 dark:border-border dark:bg-card dark:text-rose-400 dark:hover:border-rose-900/60 dark:hover:bg-rose-950/30"
           >
-            <Icons.LogOut />
+            <LogOut className="size-4" strokeWidth={2} />
             <span>{authLoading ? "退出中…" : "退出当前账号"}</span>
           </button>
         </div>
