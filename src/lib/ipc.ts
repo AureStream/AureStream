@@ -101,12 +101,16 @@ export type NodeInfo = {
   tag: string;
   name: string;
   protocol: string;
-  /** Transport network from Xray `streamSettings.network` (e.g. `ws`, `xhttp`, `grpc`). */
+  /** Transport network (e.g. `ws`, `xhttp`, `grpc`). */
   transport?: string;
   /** Server host for TCP latency probe. */
   server?: string;
   /** Server port for TCP latency probe. */
   port?: number;
+  /** Whether the active kernel supports this node. */
+  compatible?: boolean;
+  /** Human-readable reason when `compatible === false`. */
+  incompatibleReason?: string;
 };
 
 export type NodePingResult = {
@@ -280,6 +284,42 @@ export async function onSettingsChanged(
 ): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
   return listen<AppSettings>(APP_SETTINGS_CHANGED_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+export type KernelCapabilities = {
+  supportsTun: boolean;
+  supportsHotSwitch: boolean;
+  supportedProtocols: string[];
+  supportedTransports: string[];
+};
+
+export type KernelStatusInfo = {
+  id: string;
+  displayName: string;
+  version?: string | null;
+  installed: boolean;
+  binaryPath?: string | null;
+  active: boolean;
+  capabilities: KernelCapabilities;
+};
+
+export const KERNEL_STATUS_CHANGED_EVENT = "kernel-status-changed";
+
+export async function kernelList(): Promise<KernelStatusInfo[]> {
+  return invoke<KernelStatusInfo[]>("kernel_list");
+}
+
+export async function kernelGetStatus(): Promise<KernelStatusInfo | null> {
+  return invoke<KernelStatusInfo | null>("kernel_get_status");
+}
+
+export async function onKernelStatusChanged(
+  handler: (payload: KernelStatusInfo[]) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<KernelStatusInfo[]>(KERNEL_STATUS_CHANGED_EVENT, (event) => {
     handler(event.payload);
   });
 }

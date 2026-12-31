@@ -1,9 +1,16 @@
 [workspace]
 members = [
+    "crates/aurestream-model",
+    "crates/aurestream-sub-parser",
+    "crates/aurestream-kernel",
+    "crates/aurestream-kernel-singbox",
     "crates/aurestream-api-client",
-    "crates/aurestream-engine",
     "crates/aurestream-platform-proxy",
     "crates/aurestream-platform-tun",
     "src-tauri",
 ]
 resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"

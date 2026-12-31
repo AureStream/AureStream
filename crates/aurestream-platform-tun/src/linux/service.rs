@@ -1,9 +1,10 @@
-//! Elevated systemd helper: Unix-socket control plane + core/DNS lifecycle.
+//! Elevated systemd helper: kernel-agnostic Unix-socket process supervisor.
 
 use super::protocol::{
     decode_request, encode_response, socket_path, TunRequest, TunResponse, RUNTIME_DIR,
 };
-use aurestream_engine::LibXray;
+use crate::dns_state::DnsSnapshot;
+use crate::safe_kernel_run_args;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -11,28 +12,31 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const HELPER_DIR: &str = "/usr/lib/AureStream";
-const TRUSTED_LIBXRAY: &str = "/usr/lib/AureStream/libXray.so";
-const TRUSTED_LIBXRAY_RESOURCES: &str = "/usr/lib/AureStream/resources/libXray.so";
-const TRUSTED_LIBXRAY_RESOURCES_NESTED: &str = "/usr/lib/AureStream/resources/resources/libXray.so";
-const TRUSTED_ASSETS_NESTED: &str = "/usr/lib/AureStream/resources/resources";
-const TRUSTED_ASSETS: &str = "/usr/lib/AureStream/resources";
+const TRUSTED_SINGBOX_PATHS: [&str; 2] = [
+    "/usr/lib/AureStream/kernels/sing-box",
+    "/usr/lib/AureStream/sing-box",
+];
+const DNS_STATE_FILE: &str = "/run/aurestream-tun/dns-state.json";
 const SOCKET_UNIT_PATH: &str = "/etc/systemd/system/aurestream-tun.socket";
 const SERVICE_UNIT_PATH: &str = "/etc/systemd/system/aurestream-tun.service";
 const ORPHAN_TIMER_UNIT: &str = "aurestream-tun-orphan.timer";
 const ORPHAN_SERVICE_UNIT: &str = "aurestream-tun-orphan.service";
 const SYSTEMD_DIR: &str = "/etc/systemd/system";
-const API_READY_TIMEOUT: Duration = Duration::from_secs(20);
+const READY_TIMEOUT: Duration = Duration::from_secs(20);
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const SD_LISTEN_FDS_START: i32 = 3;
 
 struct Session {
-    lib: LibXray,
+    child: Child,
+    pid: u32,
     caller_pid: u32,
     caller_uid: u32,
     caller_start: String,
@@ -49,7 +53,7 @@ pub fn helper_main(args: &[String]) -> i32 {
         "orphan-check" => orphan_check(),
         "install-units" | "install-orphan-timer" => install_units(),
         "stop-tun" => {
-            // Compat: tear down leftover sessions without the socket client.
+            restore_stale_dns();
             teardown_all();
             Ok(())
         }
@@ -71,6 +75,7 @@ pub fn helper_main(args: &[String]) -> i32 {
 }
 
 fn serve_loop() -> Result<(), String> {
+    restore_stale_dns();
     let listener = take_listener()?;
     let session: Arc<Mutex<Option<Session>>> = Arc::new(Mutex::new(None));
     {
@@ -89,6 +94,15 @@ fn serve_loop() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn restore_stale_dns() {
+    let path = Path::new(DNS_STATE_FILE);
+    if let Ok(Some(snap)) = DnsSnapshot::load(path) {
+        eprintln!("[tun-helper] restoring stale DNS for iface={}", snap.interface);
+        restore_dns(&snap.interface, &snap.servers);
+        DnsSnapshot::clear(path);
+    }
 }
 
 fn ensure_runtime_dir_world_traversable() {
@@ -147,18 +161,20 @@ fn handle_client(stream: UnixStream, session: &Arc<Mutex<Option<Session>>>) -> R
             Err(e) => TunResponse::fail("idle", e),
         },
         TunRequest::Start {
+            kernel_id,
             config,
             caller_pid,
-            api_port,
+            ready_port,
             dns,
             iface,
             original_dns,
         } => match start_session(
             session,
             uid,
+            &kernel_id,
             Path::new(&config),
             caller_pid,
-            api_port,
+            ready_port,
             &dns,
             &iface,
             &original_dns,
@@ -193,10 +209,10 @@ fn peer_uid(stream: &UnixStream) -> Result<u32, String> {
     }
 }
 
-/// Mirrors the intent of com.root.aurestream.run-privileged in
-/// linux-helper/49-aurestream.rules: only members of the distro's admin
-/// group may start a tunnel session (any local user may stop/query one).
 fn caller_is_authorized(uid: u32) -> bool {
+    if uid == 0 {
+        return true;
+    }
     let output = match Command::new("id").args(["-Gn", &uid.to_string()]).output() {
         Ok(o) if o.status.success() => o,
         _ => return false,
@@ -207,24 +223,29 @@ fn caller_is_authorized(uid: u32) -> bool {
         .any(|g| g == "sudo" || g == "wheel" || g == "adm")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_session(
     slot: &Arc<Mutex<Option<Session>>>,
     uid: u32,
+    kernel_id: &str,
     config: &Path,
     caller_pid: u32,
-    api_port: u16,
+    ready_port: u16,
     dns: &str,
     iface: &str,
     original_dns: &[String],
 ) -> Result<(), String> {
     if !caller_is_authorized(uid) {
-        return Err("caller is not authorized to start the vpn tunnel (must be in the sudo/wheel/adm group)".into());
+        return Err(
+            "caller is not authorized to start the vpn tunnel (must be in the sudo/wheel/adm group)"
+                .into(),
+        );
     }
     if !validate_iface(iface) {
         return Err("invalid interface".into());
     }
     if !validate_dns(dns) {
-        return Err("invalid dns gateway".into());
+        return Err("invalid dns server".into());
     }
     for server in original_dns {
         if !validate_dns(server) {
@@ -233,7 +254,7 @@ fn start_session(
     }
     let caller_start = validate_caller(caller_pid, uid)?;
     let config = resolve_config_for(config, uid)?;
-    let libxray_path = resolve_libxray()?;
+    let kernel_bin = resolve_trusted_kernel(kernel_id)?;
 
     {
         let mut guard = slot.lock().map_err(|e| e.to_string())?;
@@ -241,12 +262,8 @@ fn start_session(
             teardown_session(existing);
         }
     }
+    restore_stale_dns();
     teardown_all();
-
-    let asset_dir = resolve_trusted_asset_dir(&libxray_path);
-    if let Some(dir) = asset_dir.as_deref() {
-        let _ = std::env::set_current_dir(dir);
-    }
 
     let runtime = Path::new(RUNTIME_DIR);
     fs::create_dir_all(runtime).map_err(|e| format!("runtime dir: {e}"))?;
@@ -260,31 +277,41 @@ fn start_session(
     let snap = session_dir.join("config.json");
     fs::copy(&config, &snap).map_err(|e| format!("copy config: {e}"))?;
     let _ = fs::set_permissions(&snap, fs::Permissions::from_mode(0o600));
-    let config_json = fs::read_to_string(&snap).map_err(|e| {
-        let _ = fs::remove_dir_all(&session_dir);
-        format!("read config: {e}")
-    })?;
 
-    let lib = LibXray::load(&libxray_path).map_err(|e| {
-        let _ = fs::remove_dir_all(&session_dir);
-        format!("load libXray: {e}")
-    })?;
-    lib.run_xray(&config_json, asset_dir.as_deref()).map_err(|e| {
-        let _ = fs::remove_dir_all(&session_dir);
-        format!("run libXray: {e}")
-    })?;
-    eprintln!("[tun-helper] libXray started api={api_port}");
+    let snap_str = snap
+        .to_str()
+        .ok_or_else(|| "snapshot path is not UTF-8".to_string())?;
+    let args = safe_kernel_run_args(kernel_id, snap_str)?;
 
-    if !wait_api_ready(api_port, &lib) {
-        let _ = lib.stop_xray();
+    let mut cmd = Command::new(&kernel_bin);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .process_group(0);
+
+    let mut child = cmd.spawn().map_err(|e| {
         let _ = fs::remove_dir_all(&session_dir);
-        return Err(format!("core API :{api_port} not ready"));
+        format!("spawn trusted kernel `{kernel_id}`: {e}")
+    })?;
+    let pid = child.id();
+    eprintln!("[tun-helper] spawned kernel={kernel_id} pid={pid} ready_port={ready_port}");
+
+    if !wait_ready(&mut child, ready_port) {
+        terminate_process_group(&mut child, pid);
+        let _ = fs::remove_dir_all(&session_dir);
+        return Err(format!(
+            "kernel `{kernel_id}` did not become ready on 127.0.0.1:{ready_port}"
+        ));
     }
 
     if !iface.is_empty() {
-        if let Err(e) = apply_dns(iface, dns, original_dns) {
-            let _ = lib.stop_xray();
-            let _ = restore_dns(iface, original_dns);
+        let dns_snap = DnsSnapshot::new(iface, original_dns.to_vec());
+        let _ = dns_snap.save(Path::new(DNS_STATE_FILE));
+        if let Err(e) = apply_dns(iface, dns) {
+            restore_dns(iface, original_dns);
+            DnsSnapshot::clear(Path::new(DNS_STATE_FILE));
+            terminate_process_group(&mut child, pid);
             let _ = fs::remove_dir_all(&session_dir);
             return Err(e);
         }
@@ -292,7 +319,8 @@ fn start_session(
 
     let mut guard = slot.lock().map_err(|e| e.to_string())?;
     *guard = Some(Session {
-        lib,
+        child,
+        pid,
         caller_pid,
         caller_uid: uid,
         caller_start,
@@ -311,67 +339,86 @@ fn stop_session(slot: &Arc<Mutex<Option<Session>>>) -> Result<(), String> {
     if let Some(session) = existing {
         teardown_session(session);
     } else {
+        restore_stale_dns();
         teardown_all();
     }
     Ok(())
 }
 
-fn teardown_session(session: Session) {
-    let _ = session.lib.stop_xray();
-    let _ = restore_dns(&session.iface, &session.original_dns);
+fn teardown_session(mut session: Session) {
+    // Restore DNS BEFORE stopping the kernel so resolver never blackholes.
+    restore_dns(&session.iface, &session.original_dns);
+    DnsSnapshot::clear(Path::new(DNS_STATE_FILE));
+    terminate_process_group(&mut session.child, session.pid);
     let _ = fs::remove_dir_all(&session.session_dir);
-    let _ = delete_iface_if_present("utun233");
+}
+
+fn terminate_process_group(child: &mut Child, pid: u32) {
+    if pid > 0 {
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGTERM);
+        }
+    }
+    let deadline = Instant::now() + GRACEFUL_STOP_TIMEOUT;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(_) => break,
+        }
+    }
+    if pid > 0 {
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    let _ = child.wait();
 }
 
 fn teardown_all() {
     if let Ok(entries) = fs::read_dir(RUNTIME_DIR) {
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("session-") {
+            if name.to_string_lossy().starts_with("session-") {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
     }
-    let _ = delete_iface_if_present("utun233");
 }
 
 fn watchdog_loop(slot: Arc<Mutex<Option<Session>>>) {
     loop {
         thread::sleep(Duration::from_secs(1));
         let dead = {
-            let guard = match slot.lock() {
+            let mut guard = match slot.lock() {
                 Ok(g) => g,
                 Err(_) => continue,
             };
-            match guard.as_ref() {
+            match guard.as_mut() {
                 Some(s) => {
                     let caller_dead =
                         !caller_is_alive(s.caller_pid, s.caller_uid, &s.caller_start);
-                    let core_dead = !s.lib.get_xray_state().unwrap_or(false);
-                    caller_dead || core_dead
+                    let child_dead = matches!(s.child.try_wait(), Ok(Some(_)));
+                    caller_dead || child_dead
                 }
                 None => false,
             }
         };
         if dead {
-            eprintln!("[tun-helper] caller or core gone; tearing down");
+            eprintln!("[tun-helper] caller or kernel exited; tearing down");
             let _ = stop_session(&slot);
         }
     }
 }
 
-fn wait_api_ready(port: u16, lib: &LibXray) -> bool {
-    let deadline = Instant::now() + API_READY_TIMEOUT;
+fn wait_ready(child: &mut Child, port: u16) -> bool {
+    let deadline = Instant::now() + READY_TIMEOUT;
     while Instant::now() < deadline {
-        if !lib.get_xray_state().unwrap_or(false) {
+        if matches!(child.try_wait(), Ok(Some(_))) {
             return false;
         }
-        if TcpStream::connect_timeout(
-            &([127, 0, 0, 1], port).into(),
-            Duration::from_millis(80),
-        )
-        .is_ok()
+        if TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(80))
+            .is_ok()
         {
             return true;
         }
@@ -380,57 +427,26 @@ fn wait_api_ready(port: u16, lib: &LibXray) -> bool {
     false
 }
 
-const TUN_IFACE: &str = "utun233";
-
-fn apply_dns(iface: &str, gateway: &str, original: &[String]) -> Result<(), String> {
-    // Prefer per-link DNS on the TUN iface (Xray tun.html: Linux needs system
-    // tools). `domain ~.` on utun233 sends unmatched names into the tunnel
-    // without stealing LAN suffixes from the physical NIC.
-    let tun_ok = Command::new("resolvectl")
-        .args(["dns", TUN_IFACE, gateway])
+fn apply_dns(iface: &str, dns_target: &str) -> Result<(), String> {
+    let ok = Command::new("resolvectl")
+        .args(["dns", iface, dns_target])
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if tun_ok {
-        let _ = Command::new("resolvectl")
-            .args(["domain", TUN_IFACE, "~."])
-            .status();
+    if !ok {
+        return Err(format!("resolvectl dns failed for iface={iface}"));
     }
-
-    let physical_servers = {
-        let private = crate::dns_policy::private_dns_servers(original);
-        if private.is_empty() {
-            vec![gateway.to_string()]
-        } else {
-            private
-        }
-    };
-    let mut physical = Command::new("resolvectl");
-    physical.arg("dns").arg(iface);
-    for server in &physical_servers {
-        physical.arg(server);
-    }
-    let physical_ok = physical.status().map(|s| s.success()).unwrap_or(false);
-    if !physical_ok && !tun_ok {
-        return Err(format!("dns-override failed for iface={iface}"));
-    }
-    if !tun_ok {
-        // Fallback: unmatched queries must still enter TUN via the physical NIC.
-        let _ = Command::new("resolvectl")
-            .args(["domain", iface, "~."])
-            .status();
-    }
+    let _ = Command::new("resolvectl")
+        .args(["domain", iface, "~."])
+        .status();
     flush_resolver_caches();
     Ok(())
 }
 
 fn restore_dns(iface: &str, original: &[String]) {
-    let _ = Command::new("resolvectl").args(["revert", TUN_IFACE]).status();
     if iface.is_empty() {
         return;
     }
-    // Revert drops per-link `domain ~.` from apply_dns, then put back the
-    // captured servers when we have them (NetworkManager may overwrite later).
     let _ = Command::new("resolvectl").args(["revert", iface]).status();
     if !original.is_empty() {
         let mut cmd = Command::new("resolvectl");
@@ -445,50 +461,16 @@ fn restore_dns(iface: &str, original: &[String]) {
 
 fn flush_resolver_caches() {
     for args in [["flush-caches"].as_slice(), ["reset-server-features"].as_slice()] {
-        match Command::new("resolvectl").args(args).status() {
-            Ok(status) if status.success() => {}
-            Ok(status) => eprintln!(
-                "[tun-helper] resolvectl {} failed: {status}",
-                args.join(" ")
-            ),
-            Err(e) => eprintln!(
-                "[tun-helper] resolvectl {}: {e}",
-                args.join(" ")
-            ),
-        }
+        let _ = Command::new("resolvectl").args(args).status();
     }
 }
 
-fn delete_iface_if_present(name: &str) {
-    let _ = Command::new("ip")
-        .args(["link", "delete", name])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-fn resolve_trusted_asset_dir(libxray_path: &Path) -> Option<PathBuf> {
-    for candidate in [TRUSTED_ASSETS_NESTED, TRUSTED_ASSETS] {
-        let dir = Path::new(candidate);
-        if dir.join("geoip.dat").is_file() || dir.join("geosite.dat").is_file() {
-            return Some(dir.to_path_buf());
-        }
-    }
-    for candidate in [TRUSTED_ASSETS_NESTED, TRUSTED_ASSETS] {
-        let dir = Path::new(candidate);
-        if dir.is_dir() {
-            return Some(dir.to_path_buf());
-        }
-    }
-    libxray_path.parent().map(Path::to_path_buf)
-}
-
-fn resolve_libxray() -> Result<PathBuf, String> {
-    for candidate in [
-        TRUSTED_LIBXRAY,
-        TRUSTED_LIBXRAY_RESOURCES,
-        TRUSTED_LIBXRAY_RESOURCES_NESTED,
-    ] {
+fn resolve_trusted_kernel(kernel_id: &str) -> Result<PathBuf, String> {
+    let candidates: &[&str] = match kernel_id {
+        "sing-box" => &TRUSTED_SINGBOX_PATHS,
+        other => return Err(format!("unsupported kernel id: {other}")),
+    };
+    for candidate in candidates {
         let path = Path::new(candidate);
         if !path.is_file() || path.is_symlink() {
             continue;
@@ -506,7 +488,7 @@ fn resolve_libxray() -> Result<PathBuf, String> {
         }
         return Ok(path.to_path_buf());
     }
-    Err("trusted libXray.so is not installed".into())
+    Err(format!("trusted binary for kernel `{kernel_id}` is not installed"))
 }
 
 pub(crate) fn resolve_config_for(requested: &Path, uid: u32) -> Result<PathBuf, String> {
@@ -529,10 +511,12 @@ pub(crate) fn resolve_config_with_home(
         return Err("config path is not a regular canonical file".into());
     }
     let allowed = [
-        home_dir.join(".local/share/com.root.aurestream/xray-config.json"),
-        home_dir.join(".config/com.root.aurestream/xray-config.json"),
+        home_dir.join(".local/share/com.root.aurestream/sing-box-config.json"),
+        home_dir.join(".local/share/com.root.aurestream/kernel-config.json"),
+        home_dir.join(".config/com.root.aurestream/sing-box-config.json"),
+        home_dir.join(".config/com.root.aurestream/kernel-config.json"),
         PathBuf::from(format!(
-            "/run/user/{uid}/com.root.aurestream/xray-config.json"
+            "/run/user/{uid}/com.root.aurestream/sing-box-config.json"
         )),
     ];
     if !allowed.iter().any(|p| p == &canonical) {
@@ -574,9 +558,9 @@ fn validate_caller(pid: u32, uid: u32) -> Result<String, String> {
     if !proc.is_dir() {
         return Err("caller pid is not owned by the invoking user".into());
     }
-    let meta = proc.metadata().map_err(|_| {
-        "caller pid is not owned by the invoking user".to_string()
-    })?;
+    let meta = proc
+        .metadata()
+        .map_err(|_| "caller pid is not owned by the invoking user".to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -589,7 +573,6 @@ fn validate_caller(pid: u32, uid: u32) -> Result<String, String> {
 
 fn caller_start_time(pid: u32) -> Option<String> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // Field 22 is starttime; comm may contain spaces inside parentheses.
     let rest = stat.rsplit_once(')')?.1;
     rest.split_whitespace().nth(19).map(|s| s.to_string())
 }
@@ -652,9 +635,7 @@ fn write_orphan_units() -> Result<(), String> {
     let service = format!(
         "[Unit]\nDescription=AureStream TUN helper orphan cleanup\nConditionPathExists={HELPER_DIR}/aurestream-tun-helper\n\n[Service]\nType=oneshot\nExecStart={HELPER_DIR}/aurestream-tun-helper orphan-check\n"
     );
-    let timer = format!(
-        "[Unit]\nDescription=Periodic AureStream TUN helper orphan check\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=30min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
-    );
+    let timer = "[Unit]\nDescription=Periodic AureStream TUN helper orphan check\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=30min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n";
     fs::write(format!("{SYSTEMD_DIR}/{ORPHAN_SERVICE_UNIT}"), service)
         .map_err(|e| e.to_string())?;
     fs::write(format!("{SYSTEMD_DIR}/{ORPHAN_TIMER_UNIT}"), timer).map_err(|e| e.to_string())?;
@@ -662,6 +643,7 @@ fn write_orphan_units() -> Result<(), String> {
 }
 
 fn uninstall() -> Result<(), String> {
+    restore_stale_dns();
     teardown_all();
     let _ = Command::new("systemctl")
         .args(["disable", "--now", "aurestream-tun.socket"])
@@ -677,19 +659,14 @@ fn uninstall() -> Result<(), String> {
     let _ = fs::remove_file(format!("{SYSTEMD_DIR}/{ORPHAN_TIMER_UNIT}"));
     let _ = fs::remove_file(format!("{SYSTEMD_DIR}/{ORPHAN_SERVICE_UNIT}"));
     let _ = Command::new("systemctl").arg("daemon-reload").status();
-    let _ = fs::remove_file("/usr/lib/AureStream/aurestream-tun-stop");
-    let _ = fs::remove_file("/usr/share/polkit-1/actions/com.root.aurestream.policy");
-    let _ = fs::remove_file("/etc/polkit-1/rules.d/49-aurestream.rules");
     let _ = fs::remove_dir_all(RUNTIME_DIR);
     Ok(())
 }
 
 fn orphan_check() -> Result<(), String> {
     if is_main_app_present() {
-        println!("main app present — keep helper");
         return Ok(());
     }
-    eprintln!("main app missing — uninstalling orphan helper");
     uninstall()
 }
 
@@ -706,10 +683,7 @@ fn is_main_app_present() -> bool {
         "/usr/bin/aurestream",
         "/usr/bin/AureStream",
         "/opt/AureStream/aurestream",
-        "/opt/AureStream/bin/aurestream",
         "/usr/lib/AureStream/aurestream",
-        "/usr/share/applications/aurestream.desktop",
-        "/usr/share/applications/AureStream.desktop",
     ] {
         if Path::new(p).exists() {
             return true;
@@ -766,7 +740,7 @@ mod tests {
         let home = dir.path();
         let cfg_dir = home.join(".local/share/com.root.aurestream");
         fs::create_dir_all(&cfg_dir).unwrap();
-        let cfg = cfg_dir.join("xray-config.json");
+        let cfg = cfg_dir.join("sing-box-config.json");
         fs::write(&cfg, r#"{"inbounds":[]}"#).unwrap();
         let uid = unsafe { libc::getuid() };
         let resolved = resolve_config_with_home(&cfg, uid, home).unwrap();
@@ -781,7 +755,7 @@ mod tests {
         fs::create_dir_all(&cfg_dir).unwrap();
         let real = dir.path().join("real.json");
         fs::write(&real, "{}").unwrap();
-        let link = cfg_dir.join("xray-config.json");
+        let link = cfg_dir.join("sing-box-config.json");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let err = resolve_config_with_home(&link, unsafe { libc::getuid() }, home).unwrap_err();
         assert!(err.contains("canonical") || err.contains("outside"), "{err}");

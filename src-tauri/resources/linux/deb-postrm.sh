@@ -13,7 +13,8 @@ case "$1" in
             systemctl disable --now aurestream-tun.service 2>/dev/null || true
         fi
         rm -f /usr/lib/AureStream/aurestream-tun-helper
-        rm -f /usr/lib/AureStream/aurestream-tun-stop
+        rm -f /usr/lib/AureStream/kernels/sing-box
+        rmdir /usr/lib/AureStream/kernels 2>/dev/null || true
         rmdir /usr/lib/AureStream 2>/dev/null || true
         rm -f /usr/share/polkit-1/actions/com.root.aurestream.policy
         rm -f /etc/polkit-1/rules.d/49-aurestream.rules

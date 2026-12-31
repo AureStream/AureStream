@@ -1,8 +1,8 @@
 [package]
 name = "aurestream"
-version = "2.0.0"
-description = "AureStream v2 desktop shell"
-authors = ["you"]
+version = "3.0.0"
+description = "AureStream v3 cross-platform pluggable-kernel desktop client"
+authors = ["AureStream"]
 edition = "2021"
 
 [lib]
@@ -13,8 +13,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+aurestream-model = { path = "../crates/aurestream-model" }
+aurestream-sub-parser = { path = "../crates/aurestream-sub-parser" }
+aurestream-kernel = { path = "../crates/aurestream-kernel" }
+aurestream-kernel-singbox = { path = "../crates/aurestream-kernel-singbox" }
 aurestream-api-client = { path = "../crates/aurestream-api-client" }
-aurestream-engine = { path = "../crates/aurestream-engine" }
 aurestream-platform-proxy = { path = "../crates/aurestream-platform-proxy" }
 aurestream-platform-tun = { path = "../crates/aurestream-platform-tun" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
@@ -27,7 +30,7 @@ log = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync", "time", "net"] }
+tokio = { version = "1", features = ["sync", "time", "net", "macros"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "0.2"

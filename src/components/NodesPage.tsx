@@ -107,6 +107,10 @@ export default function NodesPage() {
 
   const handleSelect = async (node: NodeInfo) => {
     if (busy || testing || isNodeSelected(node)) return
+    if (node.compatible === false) {
+      showError(node.incompatibleReason || "当前内核不支持该节点协议或传输方式", "节点不兼容")
+      return
+    }
     setSelecting(true)
     try {
       await selectNode(node.tag, node.id)
@@ -202,11 +206,14 @@ export default function NodesPage() {
           <section className="flex flex-col gap-3">
             {sortedNodes.map((node) => {
               const isSelected = isNodeSelected(node)
+              const incompatible = node.compatible === false
               const ping = latencies[nodeKey(node)] ?? latencies[node.tag]
               const protocolLabel = formatProtocolLabel(node)
-              const subtitleTitle = [protocolLabel.toUpperCase(), node.server]
-                .filter(Boolean)
-                .join(" · ")
+              const subtitleTitle = incompatible
+                ? node.incompatibleReason || "当前内核不支持该节点"
+                : [protocolLabel.toUpperCase(), node.server]
+                    .filter(Boolean)
+                    .join(" · ")
               return (
                 <button
                   type="button"
@@ -216,9 +223,11 @@ export default function NodesPage() {
                   className={cn(
                     "flex h-16 w-full items-center gap-3 rounded-[1.15rem] px-4 text-left transition-colors",
                     "disabled:cursor-wait disabled:opacity-70",
-                    isSelected
-                      ? "bg-[var(--auth-accent)]/10 ring-1 ring-[var(--auth-accent)]/30 dark:bg-[var(--auth-accent)]/15"
-                      : "bg-[#f1f2f4] hover:bg-[#e8eaed] dark:bg-muted dark:hover:bg-muted/80",
+                    incompatible
+                      ? "bg-[#f4f4f5] opacity-65 hover:bg-[#ececef] dark:bg-muted/60"
+                      : isSelected
+                        ? "bg-[var(--auth-accent)]/10 ring-1 ring-[var(--auth-accent)]/30 dark:bg-[var(--auth-accent)]/15"
+                        : "bg-[#f1f2f4] hover:bg-[#e8eaed] dark:bg-muted dark:hover:bg-muted/80",
                   )}
                 >
                   <NodeFlag
@@ -227,16 +236,30 @@ export default function NodesPage() {
                   />
 
                   <div className="min-w-0 flex-1">
-                    <p
-                      className={cn(
-                        "truncate text-[15px] font-semibold tracking-tight",
-                        "text-[#1a1d21] dark:text-foreground",
-                      )}
-                      title={node.name}
-                    >
-                      {node.name}
-                    </p>
-                    {protocolLabel || node.server ? (
+                    <div className="flex items-center gap-1.5">
+                      <p
+                        className={cn(
+                          "truncate text-[15px] font-semibold tracking-tight",
+                          "text-[#1a1d21] dark:text-foreground",
+                        )}
+                        title={node.name}
+                      >
+                        {node.name}
+                      </p>
+                      {incompatible ? (
+                        <span className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                          不兼容
+                        </span>
+                      ) : null}
+                    </div>
+                    {incompatible ? (
+                      <p
+                        className="mt-0.5 truncate text-[11px] font-medium text-amber-700/90 dark:text-amber-400/90"
+                        title={subtitleTitle}
+                      >
+                        {node.incompatibleReason || "当前内核不支持该节点"}
+                      </p>
+                    ) : protocolLabel || node.server ? (
                       <p
                         className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] font-medium text-[#9aa0a6]"
                         title={subtitleTitle}

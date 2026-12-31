@@ -2,12 +2,15 @@ import { isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { Minus, X } from "lucide-react"
 import { useAlert } from "@/contexts/AlertContext"
+import { useEngine } from "@/contexts/EngineContext"
 
 export default function WindowTitleBar() {
   const { showErrorFromUnknown } = useAlert()
+  const { engine } = useEngine()
   if (!isTauri()) return null
 
   const appWindow = getCurrentWindow()
+  const isConnected = engine.state === "running"
 
   const minimize = async () => {
     try {
@@ -24,7 +27,17 @@ export default function WindowTitleBar() {
       data-tauri-drag-region
       className="flex h-8 shrink-0 select-none items-center justify-between border-b border-[#eceef1] bg-white px-3 text-[#1a1d21] dark:border-border dark:bg-background dark:text-foreground"
     >
-      <span data-tauri-drag-region className="pointer-events-none text-xs font-semibold">AureStream</span>
+      <div data-tauri-drag-region className="pointer-events-none flex items-center gap-1.5">
+        <img
+          src={isConnected ? "/logo-connected.png" : "/logo-disconnected.png"}
+          alt=""
+          className="size-4 rounded-[4px] object-cover transition-opacity duration-200"
+          draggable={false}
+        />
+        <span data-tauri-drag-region className="text-xs font-semibold">
+          AureStream
+        </span>
+      </div>
       <div className="flex h-full items-center gap-1">
         <button
           type="button"

@@ -14,7 +14,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::commands::engine::{CaptureMode, EngineAppState};
+use aurestream_model::CaptureMode;
+use crate::commands::engine::EngineAppState;
 use crate::state::SubsState;
 
 const DEFAULT_PING_TIMEOUT_SEC: u32 = 3;

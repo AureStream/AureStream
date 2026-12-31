@@ -1,12 +1,13 @@
-//! Subscription sync IPC + `subs-updated` events (in-memory only, parsed via `libXray`).
-
-use std::sync::Arc;
+//! Subscription sync IPC + `subs-updated` events (pure Rust share-link parser).
 
 use aurestream_api_client::{ApiClient, ApiError, Subscription};
-use aurestream_engine::{resolve_libxray_path, shared_libxray, LibXray, ParsedNode};
+use aurestream_kernel::KernelDriver;
+use aurestream_model::ProxyNode;
+use aurestream_sub_parser::parse_subscription;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::commands::engine::EngineAppState;
 use crate::state::{AuthState, NodeInfo, SubSummary, SubsSnapshot, SubsState};
 
 pub const SUBS_UPDATED_EVENT: &str = "subs-updated";
@@ -19,12 +20,16 @@ pub struct SubsUpdatedPayload {
     pub nodes: Vec<NodeInfo>,
 }
 
-impl From<&SubsSnapshot> for SubsUpdatedPayload {
-    fn from(snap: &SubsSnapshot) -> Self {
+impl SubsUpdatedPayload {
+    pub fn from_snapshot(snap: &SubsSnapshot, driver: &dyn KernelDriver) -> Self {
         Self {
             subscriptions: snap.subscriptions.clone(),
             active_id: snap.active_id.clone(),
-            nodes: snap.nodes.iter().map(NodeInfo::from).collect(),
+            nodes: snap
+                .nodes
+                .iter()
+                .map(|node| NodeInfo::from_node(node, driver))
+                .collect(),
         }
     }
 }
@@ -59,13 +64,11 @@ pub(crate) fn api_client() -> ApiClient {
     }
 }
 
-pub(crate) fn load_shared_libxray() -> Result<Arc<LibXray>, String> {
-    let path = resolve_libxray_path().map_err(|e| e.to_string())?;
-    shared_libxray(&path).map_err(|e| e.to_string())
-}
-
-pub(crate) fn emit_subs_updated(app: &AppHandle, snap: &SubsSnapshot) {
-    let _ = app.emit(SUBS_UPDATED_EVENT, SubsUpdatedPayload::from(snap));
+pub(crate) fn emit_subs_updated(app: &AppHandle, snap: &SubsSnapshot, driver: &dyn KernelDriver) {
+    let _ = app.emit(
+        SUBS_UPDATED_EVENT,
+        SubsUpdatedPayload::from_snapshot(snap, driver),
+    );
 }
 
 fn to_summary(sub: &Subscription) -> SubSummary {
@@ -87,16 +90,16 @@ fn pick_active_id(previous: Option<&str>, subscriptions: &[SubSummary]) -> Optio
     subscriptions.first().map(|s| s.id.clone())
 }
 
-/// True for API errors that a token refresh could plausibly fix.
 pub(crate) fn is_expired_token(err: &ApiError) -> bool {
     err.status == 401 && err.code == "invalid_token"
 }
 
-/// Pull Worker subscription list, download provider bodies, parse via `libXray`,
-/// update in-memory `SubsState`, and optionally emit `subs-updated`.
+/// Pull Worker subscription list, download provider bodies, parse via pure Rust
+/// `aurestream-sub-parser`, update in-memory `SubsState`, and emit `subs-updated`.
 pub(crate) async fn fetch_and_parse_subs(
     auth: &AuthState,
     subs: &SubsState,
+    driver: &dyn KernelDriver,
     app: Option<&AppHandle>,
 ) -> Result<SubsSnapshot, SubsIpcError> {
     let _operation_guard = subs.lock_operations().await;
@@ -151,36 +154,19 @@ pub(crate) async fn fetch_and_parse_subs(
         }
     }
 
-    let nodes: Vec<ParsedNode> = if bodies.is_empty() {
-        Vec::new()
-    } else {
-        let libxray = load_shared_libxray().map_err(|code| SubsIpcError {
-            code,
-            status: 0,
-            retry_after: None,
-        })?;
-        tokio::task::spawn_blocking(move || {
-            let mut parsed = Vec::new();
-            for body in bodies {
-                let mut batch = libxray
-                    .convert_share_links(&body)
-                    .map_err(|e| e.to_string())?;
-                parsed.append(&mut batch);
-            }
-            Ok::<Vec<ParsedNode>, String>(parsed)
-        })
-        .await
-        .map_err(|e| SubsIpcError {
-            code: format!("subs_parse_panicked: {e}"),
-            status: 0,
-            retry_after: None,
-        })?
-        .map_err(|code| SubsIpcError {
-            code,
-            status: 0,
-            retry_after: None,
-        })?
-    };
+    let mut nodes: Vec<ProxyNode> = Vec::new();
+    for body in bodies {
+        let parsed = parse_subscription(&body);
+        for warning in &parsed.warnings {
+            log::warn!(
+                "subs_parse warning line={} scheme={:?}: {}",
+                warning.line,
+                warning.scheme,
+                warning.reason
+            );
+        }
+        nodes.extend(parsed.nodes);
+    }
 
     let snapshot = SubsSnapshot {
         subscriptions: summaries,
@@ -202,31 +188,33 @@ pub(crate) async fn fetch_and_parse_subs(
     })?;
 
     if let Some(app) = app {
-        emit_subs_updated(app, &snapshot);
+        emit_subs_updated(app, &snapshot, driver);
     }
     Ok(snapshot)
 }
 
-/// Return current in-memory subscriptions and parsed nodes (no network).
 #[tauri::command]
-pub fn subs_list(subs: State<'_, SubsState>) -> Result<SubsUpdatedPayload, String> {
+pub fn subs_list(
+    subs: State<'_, SubsState>,
+    engine: State<'_, EngineAppState>,
+) -> Result<SubsUpdatedPayload, String> {
     let snap = subs.snapshot()?;
-    Ok(SubsUpdatedPayload::from(&snap))
+    Ok(SubsUpdatedPayload::from_snapshot(
+        &snap,
+        engine.active_driver(),
+    ))
 }
 
-/// Pull Worker subscription list, download provider body, parse via `libXray`,
-/// refresh remote policy in parallel, and emit `subs-updated`.
 #[tauri::command]
 pub async fn subs_sync(
     app: AppHandle,
     auth: State<'_, AuthState>,
     subs: State<'_, SubsState>,
-    engine: State<'_, crate::commands::EngineAppState>,
+    engine: State<'_, EngineAppState>,
 ) -> Result<SubsUpdatedPayload, SubsIpcError> {
-    let (subs_res, _) = tokio::join!(
-        fetch_and_parse_subs(&auth, &subs, Some(&app)),
-        crate::commands::engine::refresh_remote_policy(&auth, &engine),
-    );
-    let snapshot = subs_res?;
-    Ok(SubsUpdatedPayload::from(&snapshot))
+    let snapshot = fetch_and_parse_subs(&auth, &subs, engine.active_driver(), Some(&app)).await?;
+    Ok(SubsUpdatedPayload::from_snapshot(
+        &snapshot,
+        engine.active_driver(),
+    ))
 }

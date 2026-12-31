@@ -1,4 +1,4 @@
-//! JSON-line control protocol for the Linux TUN systemd helper.
+//! JSON-line control protocol for the Linux kernel-agnostic TUN systemd helper.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,9 +16,10 @@ pub fn socket_path() -> std::path::PathBuf {
 #[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum TunRequest {
     Start {
+        kernel_id: String,
         config: String,
         caller_pid: u32,
-        api_port: u16,
+        ready_port: u16,
         dns: String,
         iface: String,
         #[serde(default)]
@@ -91,12 +92,13 @@ mod tests {
     #[test]
     fn start_round_trips_as_json_line() {
         let req = TunRequest::Start {
-            config: "/home/u/.local/share/com.root.aurestream/xray-config.json".into(),
+            kernel_id: "sing-box".into(),
+            config: "/home/u/.local/share/com.root.aurestream/sing-box-config.json".into(),
             caller_pid: 403050,
-            api_port: 10809,
+            ready_port: 29090,
             dns: "1.1.1.1".into(),
             iface: "ens160".into(),
-            original_dns: vec!["8.8.8.8".into(), "114.114.114.114".into()],
+            original_dns: vec!["223.5.5.5".into()],
         };
         let encoded = encode_request(&req).unwrap();
         assert!(encoded.ends_with('\n'));

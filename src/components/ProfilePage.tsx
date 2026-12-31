@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { getVersion } from "@tauri-apps/api/app"
-import { RefreshCw, Shield, Zap } from "lucide-react"
+import { RefreshCw, Shield, Zap, Cpu } from "lucide-react"
 import { useAlert } from "@/contexts/AlertContext"
 import { useAuth } from "@/contexts/AuthContext"
 import { useEngine } from "@/contexts/EngineContext"
@@ -13,35 +13,16 @@ import { APP_VERSION, formatAppVersionLabel } from "@/lib/app-version"
 import {
   engineProbeTun,
   engineUninstallHelper,
+  kernelGetStatus,
+  onKernelStatusChanged,
   onSettingsChanged,
   settingsGet,
   settingsSet,
   type AppSettings,
   type AutoConnectMode,
+  type KernelStatusInfo,
 } from "@/lib/ipc"
 import { cn } from "@/lib/utils"
-
-const ONE_GB = 1024 * 1024 * 1024
-const ONE_TB = 1024 * 1024 * 1024 * 1024
-
-function formatDate(ts: number) {
-  if (!ts || ts <= 0) return "永久有效"
-  const d = new Date(ts * 1000)
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, "0")
-  const day = String(d.getDate()).padStart(2, "0")
-  return `${y}年${m}月${day}日`
-}
-
-function getDaysRemaining(ts: number): { text: string; urgent: boolean } | null {
-  if (!ts || ts <= 0) return null
-  const now = Math.floor(Date.now() / 1000)
-  const diff = ts - now
-  if (diff <= 0) return { text: "已到期", urgent: true }
-  const days = Math.ceil(diff / (24 * 3600))
-  if (days <= 7) return { text: `剩余 ${days} 天`, urgent: true }
-  return { text: `剩余 ${days} 天`, urgent: false }
-}
 
 const Icons = {
   LogOut: () => (
@@ -80,6 +61,27 @@ export default function ProfilePage() {
   const [savingSettings, setSavingSettings] = useState(false)
   const [tunHelperReady, setTunHelperReady] = useState(false)
   const [uninstallingHelper, setUninstallingHelper] = useState(false)
+  const [kernelStatus, setKernelStatus] = useState<KernelStatusInfo | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    void kernelGetStatus().then(
+      (info) => {
+        if (!cancelled) setKernelStatus(info)
+      },
+      () => {},
+    )
+    void onKernelStatusChanged((list) => {
+      if (!cancelled) setKernelStatus(list.find((k) => k.active) ?? list[0] ?? null)
+    }).then((fn) => {
+      unlisten = fn
+    })
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -176,19 +178,6 @@ export default function ProfilePage() {
   const sub =
     (activeId && subscriptions.find((s) => s.id === activeId)) || subscriptions[0] || null
   const hasSub = Boolean(sub)
-  const trafficTotal = hasSub && sub!.trafficTotal > 1 ? sub!.trafficTotal : ONE_TB
-  const trafficUsed = hasSub ? sub!.trafficUsed : 0
-  const remainingBytes = Math.max(0, trafficTotal - trafficUsed)
-
-  const usedGB = hasSub ? (trafficUsed / ONE_GB).toFixed(2) : "0.00"
-  const remainingGB = hasSub ? (remainingBytes / ONE_GB).toFixed(2) : "0.00"
-  const totalGB = hasSub ? (trafficTotal / ONE_GB).toFixed(0) : "0"
-  const remainingPercent =
-    hasSub && trafficTotal > 0
-      ? Math.min(100, Math.max(0, (remainingBytes / trafficTotal) * 100))
-      : 0
-  const expireDateText = hasSub ? formatDate(sub!.expireTime) : "--"
-  const daysInfo = hasSub ? getDaysRemaining(sub!.expireTime) : null
 
   const handleManualSync = async () => {
     if (syncing) return
@@ -252,87 +241,6 @@ export default function ProfilePage() {
                 </span>
               </div>
               <p className="truncate text-[12px] font-medium text-[#8b93a0]">{emailUser}</p>
-            </div>
-          </section>
-
-          {/* Plan & Traffic Card */}
-          <section className="relative overflow-hidden rounded-[1.15rem] border border-[#eceef1] bg-gradient-to-b from-white to-[#f6f7fa] p-4 shadow-[0_4px_16px_rgba(15,23,42,0.03)] dark:border-border dark:from-card dark:to-muted/60">
-            {/* Soft decorative glow */}
-            <div
-              aria-hidden
-              className="pointer-events-none absolute -right-6 -top-6 h-28 w-28 rounded-full bg-[var(--auth-accent)]/10 blur-xl"
-            />
-
-            {/* Plan title & status pill */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="size-2 rounded-full bg-[var(--auth-accent)] animate-pulse" />
-                <span className="text-[13px] font-bold tracking-tight text-[#1a1d21] dark:text-foreground">
-                  {sub?.name || "当前套餐"}
-                </span>
-              </div>
-              {daysInfo ? (
-                <span
-                  className={cn(
-                    "rounded-full px-2 py-0.5 text-[11px] font-semibold",
-                    daysInfo.urgent
-                      ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                      : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-                  )}
-                >
-                  {daysInfo.text}
-                </span>
-              ) : null}
-            </div>
-
-            {/* Traffic metrics row */}
-            <div className="mt-3 grid grid-cols-3 gap-2 divide-x divide-[#f1f2f4] dark:divide-border/60 text-center">
-              <div className="px-1">
-                <div className="text-[11px] font-medium text-[#8b93a0]">已用流量</div>
-                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.1rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
-                    {usedGB}
-                  </span>
-                  <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
-                </div>
-              </div>
-              <div className="px-1">
-                <div className="text-[11px] font-medium text-[#8b93a0]">剩余流量</div>
-                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.1rem] font-bold tabular-nums text-[var(--auth-accent)]">
-                    {remainingGB}
-                  </span>
-                  <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
-                </div>
-              </div>
-              <div className="px-1">
-                <div className="text-[11px] font-medium text-[#8b93a0]">总额度</div>
-                <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
-                  <span className="text-[1.1rem] font-bold tabular-nums text-[#1a1d21] dark:text-foreground">
-                    {totalGB}
-                  </span>
-                  <span className="text-[10px] font-semibold text-[#8b93a0]">GB</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Remaining progress bar */}
-            <div className="mt-3">
-              <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[#8b93a0]">
-                <span>流量使用情况</span>
-                <span className="font-semibold text-[var(--auth-accent)] tabular-nums">
-                  剩余 {hasSub ? `${remainingPercent.toFixed(0)}%` : "--"}
-                </span>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e8eaef] dark:bg-background/60">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#b8aeff] via-[var(--auth-accent)] to-[#4f3fe0] transition-all duration-500"
-                  style={{ width: `${hasSub ? remainingPercent : 0}%` }}
-                />
-              </div>
-              <div className="mt-1.5 text-right text-[11px] font-medium text-[#8b93a0]">
-                到期时间：{expireDateText}
-              </div>
             </div>
           </section>
 
@@ -420,6 +328,29 @@ export default function ProfilePage() {
                     })}
                   </div>
                 ) : null}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 py-2">
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[#1a1d21] dark:text-foreground">
+                  <Cpu className="size-4 text-[#8b93a0]" />
+                  <span className="text-[13px] font-medium">内核状态</span>
+                </div>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-[12px] font-semibold text-[#1a1d21] dark:text-foreground">
+                    {kernelStatus?.displayName ?? "sing-box"}
+                    {kernelStatus?.version ? ` ${kernelStatus.version}` : ""}
+                  </span>
+                  <span
+                    className={cn(
+                      "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                      kernelStatus?.installed
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                    )}
+                  >
+                    {kernelStatus?.installed ? "已就绪" : "未下载"}
+                  </span>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-2 py-2">

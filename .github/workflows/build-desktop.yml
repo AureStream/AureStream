@@ -121,11 +121,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pnpm-
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "stable"
-
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -140,10 +135,10 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --no-frozen-lockfile
 
-      - name: Build libXray and download geo databases
+      - name: Download sing-box kernel and offline rule sets
         env:
           AURESTREAM_RUST_TARGET: ${{ matrix.rust_target }}
-        run: pnpm build-libxray
+        run: pnpm download-kernels
 
       - name: Build Windows tun-service sidecar
         if: runner.os == 'Windows'
@@ -194,7 +189,7 @@ jobs:
           mkdir -p target/release
           cp "src-tauri/target/${{ matrix.rust_target }}/release/aurestream-tun-helper" target/release/aurestream-tun-helper
 
-      - name: Verify staged libXray and assets for matrix target
+      - name: Verify staged sing-box kernel and assets for matrix target
         shell: bash
         run: |
           set -euo pipefail
@@ -205,31 +200,37 @@ jobs:
             fi
           }
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            lib="src-tauri/resources/libXray.dll"
+            kernel="src-tauri/resources/kernels/sing-box.exe"
+            sha="src-tauri/resources/kernels/sing-box.sha256"
             tun="src-tauri/binaries/tun-service-${{ matrix.rust_target }}.exe"
             wintun="src-tauri/resources/wintun.dll"
-            require_file "$lib"
+            require_file "$kernel"
+            require_file "$sha"
             require_file "$tun"
             require_file "$wintun"
-            require_file "src-tauri/resources/geoip.dat"
-            require_file "src-tauri/resources/geosite.dat"
-            ls -la "$lib" "$tun" "$wintun" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+            require_file "src-tauri/resources/geosite-cn.srs"
+            require_file "src-tauri/resources/geoip-cn.srs"
+            ls -la "$kernel" "$sha" "$tun" "$wintun" src-tauri/resources/geosite-cn.srs src-tauri/resources/geoip-cn.srs
           elif [[ "${{ runner.os }}" == "macOS" ]]; then
-            lib="src-tauri/resources/libXray.dylib"
+            kernel="src-tauri/resources/kernels/sing-box"
+            sha="src-tauri/resources/kernels/sing-box.sha256"
             helper="src-tauri/target/helper/com.root.aurestream.helper"
-            require_file "$lib"
+            require_file "$kernel"
+            require_file "$sha"
             require_file "$helper"
-            require_file "src-tauri/resources/geoip.dat"
-            require_file "src-tauri/resources/geosite.dat"
-            ls -la "$lib" "$helper" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+            require_file "src-tauri/resources/geosite-cn.srs"
+            require_file "src-tauri/resources/geoip-cn.srs"
+            ls -la "$kernel" "$sha" "$helper" src-tauri/resources/geosite-cn.srs src-tauri/resources/geoip-cn.srs
           else
-            lib="src-tauri/resources/libXray.so"
+            kernel="src-tauri/resources/kernels/sing-box"
+            sha="src-tauri/resources/kernels/sing-box.sha256"
             helper="target/release/aurestream-tun-helper"
-            require_file "$lib"
+            require_file "$kernel"
+            require_file "$sha"
             require_file "$helper"
-            require_file "src-tauri/resources/geoip.dat"
-            require_file "src-tauri/resources/geosite.dat"
-            ls -la "$lib" "$helper" src-tauri/resources/geoip.dat src-tauri/resources/geosite.dat
+            require_file "src-tauri/resources/geosite-cn.srs"
+            require_file "src-tauri/resources/geoip-cn.srs"
+            ls -la "$kernel" "$sha" "$helper" src-tauri/resources/geosite-cn.srs src-tauri/resources/geoip-cn.srs
           fi
 
       - name: Check and test frontend + workspace crates

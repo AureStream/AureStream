@@ -24,7 +24,7 @@
 #![cfg(target_os = "windows")]
 #![allow(dead_code)]
 
-use aurestream_engine::LibXray;
+use std::process::{Child, Command, Stdio};
 use std::ffi::OsStr;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::os::windows::ffi::OsStrExt;
@@ -131,12 +131,9 @@ unsafe extern "system" fn handler_ex(
     }
 }
 
-/// Parse API/metrics listen port from Xray config JSON.
-///
-/// Prefers `metrics.listen` (`"127.0.0.1:PORT"`), falling back to legacy
-/// `inbounds[tag=="api"].port` and `"api.listen"`.
+/// Parse `clash_api` listen port from sing-box config JSON.
 pub(crate) fn parse_api_port_from_config_text(content: &str) -> u16 {
-    if let Some(port) = crate::config_patch::parse_metrics_or_api_port(content) {
+    if let Some(port) = crate::parse_clash_api_port(content) {
         return port;
     }
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
@@ -258,11 +255,9 @@ fn probe_localhost_port(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok()
 }
 
-/// Wait until in-process `libXray` accepts connections on `port`, stops
-/// unexpectedly, stop is requested, or `timeout` elapses. Bumps
-/// `SERVICE_START_PENDING` while waiting so SCM does not kill a slow start.
+/// Wait until spawned kernel child accepts connections on `port`.
 fn wait_for_core_api(
-    lib: &LibXray,
+    child: &mut Child,
     app_watch: &AppProcessWatch,
     port: u16,
     timeout: Duration,
@@ -290,14 +285,14 @@ fn wait_for_core_api(
                 return false;
             }
         }
-        match lib.get_xray_state() {
-            Ok(true) => {}
-            Ok(false) => {
-                dns::log_line("libXray stopped before API ready");
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(status)) => {
+                dns::log_line(&format!("kernel stopped before API ready: {status}"));
                 return false;
             }
             Err(e) => {
-                dns::log_line(&format!("get_xray_state error while waiting for API: {}", e));
+                dns::log_line(&format!("try_wait error while waiting for API: {e}"));
                 return false;
             }
         }
@@ -626,11 +621,11 @@ unsafe extern "system" fn service_main(argc: u32, argv: *mut PWSTR) {
             return;
         }
     };
-    let libxray_path = match super::scm::verified_installed_core_path() {
+    let core_path = match super::scm::verified_installed_core_path() {
         Ok(path) => path,
         Err(e) => {
             dns::log_line(&format!(
-                "service_main: trusted libXray verification failed: {e}"
+                "service_main: trusted kernel verification failed: {e}"
             ));
             set_state(SERVICE_STOPPED, 1, 0);
             return;
@@ -651,90 +646,93 @@ unsafe extern "system" fn service_main(argc: u32, argv: *mut PWSTR) {
     let outbound_interface = parse_tun_outbound_interface_from_config_text(&config_json);
 
     dns::log_line(&format!(
-        "service_main: config={} gateway={} libxray={} api_port={} interface={:?} app_pid={}",
+        "service_main: config={} gateway={} kernel={} api_port={} interface={:?} app_pid={}",
         config.display(),
         gateway,
-        libxray_path.display(),
+        core_path.display(),
         api_port,
         outbound_interface,
         app_watch.pid
     ));
 
-    // Load `libXray.dll` in-process from the ProgramData service directory
-    // (where `wintun.dll`, `geoip.dat`, and `geosite.dat` are staged).
-    let libxray_dir = libxray_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let _ = std::env::set_current_dir(&libxray_dir);
-
-    let lib = match LibXray::load(&libxray_path) {
-        Ok(lib) => lib,
+    let core_dir = super::scm::program_data_dir();
+    let config_str = config.to_string_lossy().into_owned();
+    let args = match crate::safe_kernel_run_args("sing-box", &config_str) {
+        Ok(a) => a,
         Err(e) => {
-            dns::log_line(&format!("libXray load failed: {}", e));
+            dns::log_line(&format!("invalid kernel args: {e}"));
             set_state(SERVICE_STOPPED, 1, 0);
             return;
         }
     };
-    if let Err(e) = lib.run_xray(&config_json, Some(&libxray_dir)) {
-        dns::log_line(&format!("libXray run_xray failed: {}", e));
-        set_state(SERVICE_STOPPED, 1, 0);
-        return;
-    }
-    dns::log_line("libXray started in-process");
 
-    // Wait until Xray API is up (TUN/Wintun + listeners ready) before hijacking
-    // system DNS. Otherwise NameServer=gateway with no responder = total outage.
-    if !wait_for_core_api(&lib, &app_watch, api_port, CORE_READY_TIMEOUT) {
+    let mut child = match Command::new(&core_path)
+        .args(&args)
+        .current_dir(&core_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => {
+            dns::log_line(&format!("spawn sing-box failed: {e}"));
+            set_state(SERVICE_STOPPED, 1, 0);
+            return;
+        }
+    };
+    dns::log_line(&format!("sing-box started pid={}", child.id()));
+
+    if !wait_for_core_api(&mut child, &app_watch, api_port, CORE_READY_TIMEOUT) {
         dns::log_line(&format!(
             "core API :{} not ready within {:?}; aborting start",
             api_port, CORE_READY_TIMEOUT
         ));
-        let _ = lib.stop_xray();
+        let _ = child.kill();
+        let _ = child.wait();
         set_state(SERVICE_STOPPED, 1, 0);
         return;
     }
     dns::log_line(&format!("core API :{} ready", api_port));
 
-    // Now safe to point physical NICs at the TUN gateway DNS.
     apply_dns_override_after_ready(&gateway, outbound_interface.as_deref());
 
     set_state(SERVICE_RUNNING, 0, 0);
 
-    // Main loop: 200ms tick on in-process libXray/app process state and STOP_REQUESTED.
     let mut unexpected_exit_code: Option<i32> = None;
     loop {
         if STOP_REQUESTED.load(Ordering::SeqCst) {
-            dns::log_line("stop requested; stopping libXray");
+            dns::log_line("stop requested; stopping sing-box");
             break;
         }
         match app_watch.state() {
             AppProcessState::Running => {}
             AppProcessState::Exited => {
                 dns::log_line(&format!(
-                    "owning app pid={} exited; stopping libXray and service",
+                    "owning app pid={} exited; stopping sing-box and service",
                     app_watch.pid
                 ));
                 break;
             }
             AppProcessState::WaitFailed => {
                 dns::log_line(&format!(
-                    "wait for owning app pid={} failed; stopping libXray and service",
+                    "wait for owning app pid={} failed; stopping sing-box and service",
                     app_watch.pid
                 ));
                 unexpected_exit_code = Some(1);
                 break;
             }
         }
-        match lib.get_xray_state() {
-            Ok(true) => {}
-            Ok(false) => {
-                dns::log_line("libXray stopped unexpectedly");
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(status)) => {
+                dns::log_line(&format!("sing-box stopped unexpectedly: {status}"));
                 unexpected_exit_code = Some(1);
                 break;
             }
             Err(e) => {
-                dns::log_line(&format!("get_xray_state error: {}", e));
+                dns::log_line(&format!("try_wait error: {e}"));
                 unexpected_exit_code = Some(1);
                 break;
             }
@@ -743,15 +741,15 @@ unsafe extern "system" fn service_main(argc: u32, argv: *mut PWSTR) {
     }
 
     set_state(SERVICE_STOP_PENDING, 0, 5000);
-    // Stop in-process Xray before restoring host DNS.
-    if let Err(e) = lib.stop_xray() {
-        dns::log_line(&format!("libXray stop_xray failed: {}", e));
-    }
-
-    // Remove only the TUN gateway we inserted after core was ready.
+    // Restore DNS before killing the kernel so host DNS never blackholes.
     let (r_ok, r_err) = dns::remove_override(&gateway);
     dns::log_line(&format!("remove_override: ok={} err={}", r_ok, r_err));
     flush_dns_cache();
+
+    if let Err(e) = child.kill() {
+        dns::log_line(&format!("sing-box kill warning: {e}"));
+    }
+    let _ = child.wait();
 
     let exit = unexpected_exit_code.unwrap_or(0) as u32;
     set_state(SERVICE_STOPPED, exit, 0);

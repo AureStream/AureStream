@@ -1,7 +1,7 @@
 {
   "name": "aurestream",
   "private": true,
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,8 +10,8 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "build-libxray": "tsx scripts/build-libxray.ts",
-    "release": "pnpm build-libxray && pnpm build && cargo build -p aurestream-platform-tun --bin aurestream-tun-helper --release && pnpm tauri build",
+    "download-kernels": "tsx scripts/download-kernels.ts",
+    "release": "pnpm download-kernels && pnpm build && cargo build -p aurestream-platform-tun --bin aurestream-tun-helper --release && pnpm tauri build",
     "test": "vitest run",
     "test:watch": "vitest",
     "build-tun": "tsx scripts/build-tun-service.ts",
@@ -19,10 +19,10 @@
     "sign-macos-bundle": "tsx scripts/sign-macos-bundle.ts"
   },
   "dependencies": {
-    "@tauri-apps/api": "~2.11.0",
-    "@tauri-apps/plugin-opener": "~2.5.0",
-    "@tauri-apps/plugin-process": "~2.3.0",
-    "@tauri-apps/plugin-updater": "~2.12.0",
+    "@tauri-apps/api": "~2.13.0",
+    "@tauri-apps/plugin-opener": "~2.7.0",
+    "@tauri-apps/plugin-process": "~2.4.0",
+    "@tauri-apps/plugin-updater": "~2.14.0",
     "clsx": "^2.1.1",
     "flag-icons": "^7.5.0",
     "lucide-react": "^1.28.0",
@@ -34,7 +34,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.8",
-    "@tauri-apps/cli": "~2.11.0",
+    "@tauri-apps/cli": "~2.13.0",
     "@types/node": "^25.9.1",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",

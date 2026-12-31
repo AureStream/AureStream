@@ -57,11 +57,11 @@ const helperPath = join(
 );
 const macosDir = join(appPath, "Contents/MacOS");
 const mainBin = join(macosDir, "aurestream");
-const coreBin = join(macosDir, "aurestream-core");
+const coreBin = join(macosDir, "kernels", "sing-box");
 const resourcesGeo = join(appPath, "Contents/Resources/resources");
-const libXrayCandidates = [
-  join(resourcesGeo, "libXray.dylib"),
-  join(appPath, "Contents/Resources/libXray.dylib"),
+const kernelCandidates = [
+  join(resourcesGeo, "kernels", "sing-box"),
+  join(appPath, "Contents/Resources/kernels/sing-box"),
 ];
 
 function run(cmd: string, args: string[], fatal = true): boolean {
@@ -91,7 +91,7 @@ function codesign(target: string, identifier: string, extra: string[] = []) {
     ...extra,
   ];
   // Hardened Runtime enables Library Validation, which rejects dlopen() of
-  // libXray.dylib on self-issued certs (TeamIdentifier=not set). Only enable
+  // sing-box binary on self-issued certs (TeamIdentifier=not set). Only enable
   // it for Apple Developer ID certificates.
   if (identity.startsWith("Developer ID ")) {
     args.push("--options", "runtime", "--timestamp");
@@ -108,7 +108,7 @@ function relocateNonMachOFromMacOS() {
   if (!existsSync(macosDir)) return;
   mkdirSync(resourcesGeo, { recursive: true });
   for (const name of readdirSync(macosDir)) {
-    if (name === "aurestream" || name === "aurestream-core") continue;
+    if (name === "aurestream") continue;
     const src = join(macosDir, name);
     let st;
     try {
@@ -156,9 +156,9 @@ if (existsSync(coreBin)) {
   codesign(coreBin, APP_ID);
 }
 
-for (const libXrayPath of libXrayCandidates) {
-  if (existsSync(libXrayPath)) {
-    codesign(libXrayPath, APP_ID);
+for (const kernelPath of kernelCandidates) {
+  if (existsSync(kernelPath)) {
+    codesign(kernelPath, APP_ID);
   }
 }
 

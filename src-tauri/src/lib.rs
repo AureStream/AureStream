@@ -1,4 +1,4 @@
-//! AureStream v2 Tauri shell — auth + subscriptions + engine event bus + tray.
+//! AureStream Tauri shell — auth + subscriptions + pluggable kernel supervisor + tray.
 
 mod alert;
 mod commands;
@@ -13,8 +13,9 @@ use commands::{
     auth_login, auth_logout, auth_password_reset, auth_password_reset_verify, auth_register,
     auth_restore, auth_verify, auto_connect_on_startup, cleanup_on_exit, engine_get_state,
     engine_probe_tun, engine_select_node, engine_start, engine_stop, engine_uninstall_helper,
-    ping_nodes, reconcile_stale_runtime, spawn_engine_health_monitor, spawn_traffic_reporter,
-    spawn_traffic_sampler, subs_list, subs_sync, EngineAppState,
+    kernel_get_status, kernel_list, ping_nodes, reconcile_stale_runtime,
+    spawn_engine_health_monitor, spawn_traffic_reporter, spawn_traffic_sampler, subs_list,
+    subs_sync, EngineAppState,
 };
 use settings::{settings_get, settings_set, SettingsState};
 use state::{AuthState, SubsState};
@@ -24,7 +25,6 @@ use tray::TrayState;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // Register first so a second process exits before engine/proxy setup.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             log::info!("second instance launched — focusing existing window");
             window_util::show_main_window(app);
@@ -67,34 +67,30 @@ pub fn run() {
             log::info!("normal launch — showing main window");
             window_util::show_main_window(&handle);
 
-            // Populate in-memory node list + remote policy immediately when authenticated.
             if has_token {
-                let subs_handle = handle.clone();
+                let boot_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    let Some(auth) = subs_handle.try_state::<AuthState>() else {
-                        return;
-                    };
-                    let Some(subs) = subs_handle.try_state::<SubsState>() else {
-                        return;
-                    };
-                    let Some(engine) = subs_handle.try_state::<EngineAppState>() else {
-                        return;
-                    };
-                    let (subs_res, _) = tokio::join!(
-                        commands::subs::fetch_and_parse_subs(&auth, &subs, Some(&subs_handle)),
-                        commands::engine::refresh_remote_policy(&auth, &engine),
-                    );
-                    if let Err(err) = subs_res {
-                        log::warn!("startup background subscription fetch failed: {err}");
+                    if let (Some(auth), Some(subs), Some(engine)) = (
+                        boot_handle.try_state::<AuthState>(),
+                        boot_handle.try_state::<SubsState>(),
+                        boot_handle.try_state::<EngineAppState>(),
+                    ) {
+                        if let Err(err) = commands::subs::fetch_and_parse_subs(
+                            &auth,
+                            &subs,
+                            engine.active_driver(),
+                            Some(&boot_handle),
+                        )
+                        .await
+                        {
+                            log::warn!("startup background subscription fetch failed: {err}");
+                        }
                     }
+                    auto_connect_on_startup(&boot_handle).await;
                 });
+            } else {
+                log::info!("auto-connect skipped: user is not authenticated");
             }
-
-            // Startup auto-connect task
-            let auto_conn_handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                auto_connect_on_startup(&auto_conn_handle).await;
-            });
 
             log::info!("app setup complete");
             Ok(())
@@ -127,6 +123,8 @@ pub fn run() {
             engine_get_state,
             engine_probe_tun,
             engine_uninstall_helper,
+            kernel_list,
+            kernel_get_status,
             ping_nodes,
             settings_get,
             settings_set,
@@ -134,8 +132,6 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building AureStream")
         .run(|app_handle, event| match event {
-            // Stay alive when the last window is hidden (no exit code).
-            // Tray "退出应用" calls app.exit(0) which supplies a code.
             RunEvent::ExitRequested { api, code, .. } => {
                 if code.is_none() {
                     api.prevent_exit();
@@ -154,7 +150,6 @@ pub fn run() {
             RunEvent::Exit => {
                 log::info!("app exiting — cleaning engine runtime");
                 cleanup_on_exit(app_handle);
-                let _ = &app_handle;
             }
             _ => {}
         });

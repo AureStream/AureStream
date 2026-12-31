@@ -17,12 +17,10 @@
          treats it as up-to-date. There is no automatic sync; see the
          "Privileged helper version bump" section in CLAUDE.md. -->
     <key>CFBundleShortVersionString</key>
-    <string>1.0.13</string>
+    <string>3.0.0</string>
     <key>CFBundleVersion</key>
-    <!-- Bumped 16: load libXray.dylib in-process via dlopen after verifying its
-         code signature against the pinned "AureStream Code Signing" leaf hash,
-         replacing aurestream-core posix_spawn. -->
-    <string>16</string>
+    <!-- Bumped 17: kernel-agnostic helper spawning trusted sing-box binary via posix_spawn. -->
+    <string>17</string>
     <key>SMAuthorizedClients</key>
     <array>
         <string>identifier "com.root.aurestream" and certificate leaf = H"8cd4e1d490e21a4f412a8784393087d93ad15bbd"</string>

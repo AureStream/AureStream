@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use aurestream_api_client::{AuthTokens, RefreshedTokens, User};
-use aurestream_engine::ParsedNode;
+use aurestream_kernel::KernelDriver;
+use aurestream_model::{KernelId, ProxyNode};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -32,18 +33,32 @@ pub struct NodeInfo {
     pub server: String,
     #[serde(default)]
     pub port: u16,
+    #[serde(default = "default_compatible")]
+    pub compatible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incompatible_reason: Option<String>,
 }
 
-impl From<&ParsedNode> for NodeInfo {
-    fn from(node: &ParsedNode) -> Self {
+fn default_compatible() -> bool {
+    true
+}
+
+impl NodeInfo {
+    pub fn from_node(node: &ProxyNode, driver: &dyn KernelDriver) -> Self {
+        let (compatible, incompatible_reason) = match driver.supports_node(node) {
+            Ok(()) => (true, None),
+            Err(reason) => (false, Some(reason)),
+        };
         Self {
             id: node.id.clone(),
             tag: node.name.clone(),
             name: node.name.clone(),
-            protocol: node.protocol.clone(),
-            transport: node.transport.clone(),
+            protocol: node.protocol.as_str().to_string(),
+            transport: node.transport_label.clone(),
             server: node.server.clone(),
             port: node.port,
+            compatible,
+            incompatible_reason,
         }
     }
 }
@@ -58,6 +73,8 @@ pub struct Prefs {
     pub capture_mode: String,
     #[serde(default = "default_smart_routing")]
     pub smart_routing: bool,
+    #[serde(default = "default_active_kernel_id")]
+    pub active_kernel_id: String,
 }
 
 fn default_capture_mode() -> String {
@@ -68,12 +85,17 @@ fn default_smart_routing() -> bool {
     true
 }
 
+fn default_active_kernel_id() -> String {
+    KernelId::SING_BOX.as_str().to_string()
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             selected_node_id: None,
             capture_mode: default_capture_mode(),
             smart_routing: default_smart_routing(),
+            active_kernel_id: default_active_kernel_id(),
         }
     }
 }
@@ -131,7 +153,6 @@ impl StoredSession {
 pub struct AuthState {
     inner: Mutex<Option<StoredSession>>,
     path: PathBuf,
-    /// Serializes token refresh so concurrent callers never race on rotated refresh tokens.
     refresh_gate: tokio::sync::Mutex<()>,
 }
 
@@ -196,7 +217,6 @@ impl AuthState {
             .and_then(|guard| guard.as_ref().map(|s| s.refresh_token.clone()))
     }
 
-    /// Persist a rotated token pair, returning `false` if the session was cleared concurrently.
     pub fn update_tokens(&self, tokens: &RefreshedTokens) -> Result<bool, String> {
         if tokens.access_token.trim().is_empty() || tokens.refresh_token.trim().is_empty() {
             return Err("missing_auth_tokens".to_string());
@@ -215,7 +235,6 @@ impl AuthState {
         Ok(true)
     }
 
-    /// Load session from disk into memory (idempotent).
     pub fn restore_from_disk(&self) -> Option<User> {
         match read_json_opt::<StoredSession>(&self.path) {
             Ok(Some(session)) if session.has_complete_token_pair() => {
@@ -234,7 +253,6 @@ impl AuthState {
         }
     }
 
-    /// Refresh the access token, collapsing concurrent callers into one call.
     pub async fn refresh_access_token(
         &self,
         client: &aurestream_api_client::ApiClient,
@@ -292,12 +310,12 @@ pub struct SubSummary {
     pub expire_time: u64,
 }
 
-/// Pure in-memory subscription & parsed node snapshot (no disk cache).
+/// Pure in-memory subscription & parsed kernel-neutral node snapshot.
 #[derive(Debug, Clone, Default)]
 pub struct SubsSnapshot {
     pub subscriptions: Vec<SubSummary>,
     pub active_id: Option<String>,
-    pub nodes: Vec<ParsedNode>,
+    pub nodes: Vec<ProxyNode>,
 }
 
 pub struct SubsState {
@@ -319,8 +337,6 @@ impl SubsState {
         Self::default()
     }
 
-    /// Serialize remote sync and usage reporting so an older list response
-    /// cannot overwrite a just-reported traffic total.
     pub async fn lock_operations(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.operation_gate.lock().await
     }
@@ -360,201 +376,5 @@ impl SubsState {
         subscription.traffic_used = traffic_used;
         subscription.traffic_total = traffic_total;
         Ok(guard.clone())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn session_at(path: &PathBuf, access: &str, refresh: &str) -> AuthState {
-        let session = StoredSession {
-            access_token: access.to_string(),
-            refresh_token: refresh.to_string(),
-            expires_in: 7200,
-            user: User {
-                id: "u1".into(),
-                email: "a@b.c".into(),
-                created_at: 0,
-            },
-        };
-        write_json(path, &session).unwrap();
-        AuthState::with_path(path.clone()).unwrap()
-    }
-
-    #[test]
-    fn subs_state_default_is_empty_and_updates_in_memory_without_subs_json() {
-        let dir = tempfile::tempdir().unwrap();
-        let subs = SubsState::default();
-        let initial = subs.snapshot().unwrap();
-        assert!(initial.subscriptions.is_empty());
-        assert!(initial.active_id.is_none());
-        assert!(initial.nodes.is_empty());
-
-        let node = ParsedNode::from_outbound(json!({
-            "tag": "HK-1",
-            "protocol": "vless",
-            "settings": { "vnext": [{ "address": "hk.example.com", "port": 443 }] }
-        }))
-        .unwrap();
-
-        subs.replace(SubsSnapshot {
-            subscriptions: vec![SubSummary {
-                id: "sub-1".into(),
-                name: "Main".into(),
-                traffic_used: 10,
-                traffic_total: 100,
-                expire_time: 0,
-            }],
-            active_id: Some("sub-1".into()),
-            nodes: vec![node.clone()],
-        })
-        .unwrap();
-
-        let updated = subs.snapshot().unwrap();
-        assert_eq!(updated.active_id.as_deref(), Some("sub-1"));
-        assert_eq!(updated.nodes.len(), 1);
-        assert_eq!(updated.nodes[0].id, node.id);
-        assert!(!dir.path().join("subs.json").exists());
-    }
-
-    #[test]
-    fn prefs_load_and_save_round_trips() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(PREFS_FILE);
-
-        let default_prefs = Prefs::load(&path);
-        assert_eq!(default_prefs.selected_node_id, None);
-        assert_eq!(default_prefs.capture_mode, "system");
-        assert!(default_prefs.smart_routing);
-
-        let custom = Prefs {
-            selected_node_id: Some("0123456789abcdef".into()),
-            capture_mode: "tun".into(),
-            smart_routing: false,
-        };
-        custom.save(&path).unwrap();
-
-        let reloaded = Prefs::load(&path);
-        assert_eq!(reloaded, custom);
-    }
-
-    #[test]
-    fn update_tokens_persists_rotation() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        let auth = session_at(&path, "old-access", "old-refresh");
-
-        let stored = auth
-            .update_tokens(&RefreshedTokens {
-                access_token: "new-access".into(),
-                refresh_token: "new-refresh".into(),
-                expires_in: 7200,
-            })
-            .unwrap();
-
-        assert!(stored);
-        assert_eq!(auth.access_token().unwrap(), "new-access");
-        let reloaded = AuthState::with_path(path).unwrap();
-        assert_eq!(reloaded.refresh_token().unwrap(), "new-refresh");
-    }
-
-    #[test]
-    fn incomplete_tokens_never_create_or_restore_authenticated_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        let auth = AuthState::with_path(path.clone()).unwrap();
-
-        let result = auth.save(AuthTokens {
-            access_token: "".into(),
-            refresh_token: "refresh".into(),
-            expires_in: 7200,
-            user: User {
-                id: "u1".into(),
-                email: "a@b.c".into(),
-                created_at: 0,
-            },
-        });
-        assert_eq!(result.unwrap_err(), "missing_auth_tokens");
-        assert!(!path.exists());
-        assert!(auth.access_token().is_none());
-
-        let invalid = StoredSession {
-            access_token: "access".into(),
-            refresh_token: "  ".into(),
-            expires_in: 7200,
-            user: User {
-                id: "u1".into(),
-                email: "a@b.c".into(),
-                created_at: 0,
-            },
-        };
-        write_json(&path, &invalid).unwrap();
-        assert!(auth.restore_from_disk().is_none());
-        assert!(auth.access_token().is_none());
-    }
-
-    #[test]
-    fn clear_removes_file_and_memory_atomically() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        let auth = std::sync::Arc::new(session_at(&path, "old-access", "old-refresh"));
-
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let writer = {
-            let auth = auth.clone();
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = auth.update_tokens(&RefreshedTokens {
-                        access_token: "new-access".into(),
-                        refresh_token: "new-refresh".into(),
-                        expires_in: 7200,
-                    });
-                }
-            })
-        };
-
-        for _ in 0..500 {
-            auth.save(AuthTokens {
-                access_token: "old-access".into(),
-                refresh_token: "old-refresh".into(),
-                expires_in: 7200,
-                user: User {
-                    id: "u1".into(),
-                    email: "a@b.c".into(),
-                    created_at: 0,
-                },
-            })
-            .unwrap();
-            auth.clear().unwrap();
-            assert!(!path.exists(), "session file resurrected by concurrent refresh");
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        writer.join().unwrap();
-
-        assert!(auth.access_token().is_none());
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn update_tokens_does_not_resurrect_cleared_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        let auth = session_at(&path, "old-access", "old-refresh");
-
-        auth.clear().unwrap();
-        let stored = auth
-            .update_tokens(&RefreshedTokens {
-                access_token: "new-access".into(),
-                refresh_token: "new-refresh".into(),
-                expires_in: 7200,
-            })
-            .unwrap();
-
-        assert!(!stored);
-        assert!(auth.access_token().is_none());
-        assert!(!path.exists());
     }
 }

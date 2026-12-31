@@ -1,8 +1,8 @@
 //! macOS TUN via SMJobBless privileged helper (`com.root.aurestream.helper`).
 //!
 //! Requires a signed app bundle with the helper embedded under
-//! `Contents/Library/LaunchServices/`. Plain `tauri dev` without blessing will
-//! report NotInstalled.
+//! `Contents/Library/LaunchServices/` and `sing-box` under
+//! `Contents/Resources/kernels/sing-box`.
 
 #![cfg(target_os = "macos")]
 
@@ -15,14 +15,13 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{TunError, TunServiceState};
+use super::{TunError, TunServiceState, TunStartSpec};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(25);
 const POLL: Duration = Duration::from_millis(150);
 
 pub fn probe() -> TunServiceState {
     match privilege::probe_helper() {
-        Ok(msg) if msg.starts_with("installed_unreachable") => TunServiceState::Ready,
         Ok(_) => TunServiceState::Ready,
         Err(_) => TunServiceState::NotInstalled,
     }
@@ -39,74 +38,43 @@ pub fn ensure_installed() -> Result<TunServiceState, TunError> {
     Ok(probe())
 }
 
-pub fn start_tun(
-    config_path: &Path,
-    libxray_path: &Path,
-    dns_hijack: &str,
-    asset_dir: Option<&Path>,
-) -> Result<(), TunError> {
-    let _ = (libxray_path, asset_dir); // helper derives libXray.dylib + resources from caller SecCode
+pub fn start_tun(spec: &TunStartSpec<'_>) -> Result<(), TunError> {
+    if spec.kernel_id != "sing-box" {
+        return Err(TunError::failed(
+            "unsupported_kernel",
+            format!("macOS TUN Helper 暂不支持内核: {}", spec.kernel_id),
+        ));
+    }
 
     ensure_installed()?;
 
-    let config = config_path
+    let config = spec
+        .config_path
         .to_str()
         .ok_or_else(|| TunError::failed("bad_path", "config path is not UTF-8"))?
         .to_string();
-
-    // Prefer absolute config under Application Support (helper validates this).
     let config = std::fs::canonicalize(&config)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or(config);
-
-    // Critical: bind proxy dials to the physical NIC (en0/…), otherwise the
-    // node server IP is captured by TUN → loop → WS "closed pipe" and Google dies.
-    match resolve_default_interface() {
-        Ok(iface) => {
-            match crate::config_patch::patch_tun_config_outbounds_interface(&config, &iface) {
-                Ok(true) => log::info!("[tun/mac] patched outbound interface -> {iface}"),
-                Ok(false) => log::debug!("[tun/mac] outbound interface already {iface}"),
-                Err(e) => {
-                    return Err(TunError::failed(
-                        "tun_route_patch",
-                        format!("准备代理节点绕行路由失败: {e}"),
-                    ));
-                }
-            }
-            let (original_dns, suffixes) = tun_ops::snapshot_system_dns();
-            match crate::dns_policy::patch_tun_intranet_dns(&config, &original_dns, &suffixes) {
-                Ok(true) => log::info!(
-                    "[tun/mac] patched intranet DNS private={:?} suffixes={:?}",
-                    crate::dns_policy::private_dns_servers(&original_dns),
-                    suffixes
-                ),
-                Ok(false) => log::debug!("[tun/mac] intranet DNS patch unchanged"),
-                Err(e) => log::warn!("[tun/mac] intranet DNS patch skipped: {e}"),
-            }
-        }
-        Err(e) => {
-            return Err(TunError::failed(
-                "tun_outbound_interface",
-                format!("无法确定代理流量的物理出口网卡: {e}"),
-            ));
-        }
-    }
 
     let log_path = core_log_path();
     if let Some(parent) = Path::new(&log_path).parent() {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    // Improved order vs legacy: start core first, wait API, then DNS hijack.
-    // DNS target is public resolver (1.1.1.1) routed into TUN — same as Linux/Win.
-    let dns = if dns_hijack.trim().is_empty() {
-        "1.1.1.1"
-    } else {
-        dns_hijack.trim()
-    };
+    let dns = spec
+        .dns_hijack
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("8.8.8.8")
+        .trim();
+
+    let (original_dns, _suffixes) = tun_ops::snapshot_system_dns();
+    let dns_state_path = dns_state_path();
+    let _ = crate::dns_state::DnsSnapshot::new("default", original_dns).save(&dns_state_path);
 
     log::info!(
-        "[tun/mac] helper start-core config={} log={} dns={}",
+        "[tun/mac] helper start-core kernel={} config={} log={} dns={}",
+        spec.kernel_id,
         config,
         log_path,
         dns
@@ -114,20 +82,28 @@ pub fn start_tun(
 
     helper::exit_bridge_ensure_callback();
 
-    // bypass_router IP forward only when needed (default off).
     let pid = tun_ops::start_core_via_helper(&config, &log_path, false).map_err(|e| {
         TunError::failed("helper_start", format!("启动特权内核失败: {e}"))
     })?;
     log::info!("[tun/mac] core pid={pid}");
 
-    let api_port = parse_api_port(config_path).unwrap_or(10809);
-    if !wait_api(api_port) {
+    let ready_port = if spec.ready_port > 0 {
+        spec.ready_port
+    } else {
+        std::fs::read_to_string(spec.config_path)
+            .ok()
+            .and_then(|raw| crate::parse_clash_api_port(&raw))
+            .unwrap_or(9090)
+    };
+
+    if !wait_api(ready_port) {
         let _ = helper::api::stop_sing_box();
+        crate::dns_state::DnsSnapshot::clear(&dns_state_path);
         let hint = helper_log_tail(&log_path, 8);
         return Err(TunError::failed(
             "tun_start_timeout",
             format!(
-                "虚拟网卡内核启动超时（API :{api_port} 未就绪）{}",
+                "虚拟网卡内核启动超时（API :{ready_port} 未就绪）{}",
                 if hint.is_empty() {
                     String::new()
                 } else {
@@ -149,13 +125,11 @@ pub fn start_tun(
 
 pub fn stop_tun() -> Result<(), TunError> {
     log::info!("[tun/mac] stop_tun");
-    // Synchronous path for stop (engine may call from async via block_in_place
-    // or from sync drop). Use the sync stop sequence.
-    tun_ops::stop_tun_sync().map_err(|e| TunError::failed("helper_stop", e))?;
-    Ok(())
+    let res = tun_ops::stop_tun_sync().map_err(|e| TunError::failed("helper_stop", e));
+    crate::dns_state::DnsSnapshot::clear(&dns_state_path());
+    res
 }
 
-/// Remove SMJobBless helper from `/Library/PrivilegedHelperTools` (may prompt admin).
 pub fn uninstall_helper() -> Result<(), String> {
     privilege::uninstall_privileged_helper()
 }
@@ -172,9 +146,13 @@ fn core_log_path() -> String {
         .into_owned()
 }
 
-fn parse_api_port(path: &Path) -> Option<u16> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    crate::config_patch::parse_metrics_or_api_port(&raw)
+fn dns_state_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join("com.root.aurestream")
+        .join("dns-state.json")
 }
 
 fn wait_api(port: u16) -> bool {
@@ -199,22 +177,4 @@ fn helper_log_tail(path: &str, max_lines: usize) -> String {
     };
     let lines: Vec<&str> = raw.lines().rev().take(max_lines).collect();
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
-}
-
-/// BSD interface name that owns the default IPv4 route (e.g. `en0`).
-fn resolve_default_interface() -> Result<String, String> {
-    let out = std::process::Command::new("route")
-        .args(["-n", "get", "default"])
-        .output()
-        .map_err(|e| format!("route get default failed: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    stdout
-        .lines()
-        .find_map(|l| {
-            l.trim()
-                .strip_prefix("interface:")
-                .map(|s| s.trim().to_string())
-        })
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "no default interface".into())
 }

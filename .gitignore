@@ -40,6 +40,8 @@ src-tauri/gen/
 .cache/
 src-tauri/binaries/
 src-tauri/resources/libXray.*
+src-tauri/resources/kernels/
+src-tauri/resources/*.srs
 src-tauri/resources/geoip.dat
 src-tauri/resources/geosite.dat
 src-tauri/resources/wintun.dll

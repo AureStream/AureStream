@@ -1,7 +1,7 @@
-//! OS-level TUN capture (virtual NIC).
+//! Kernel-agnostic OS-level TUN capture (virtual NIC).
 //!
 //! - **Linux**: systemd `aurestream-tun.socket` + helper over a Unix socket
-//!   (`SO_PEERCRED`). Install once via deb/rpm / `install-linux-tun-helper.sh`.
+//!   (`SO_PEERCRED`). Install once via deb/rpm / `scripts/install-linux-tun-helper.sh`.
 //! - **Windows**: SCM service `AureStreamTunService` (`tun-service.exe`, one-time UAC).
 //! - **macOS**: SMJobBless helper `com.root.aurestream.helper` (signed bundle).
 
@@ -10,8 +10,18 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-mod config_patch;
-pub(crate) mod dns_policy;
+pub mod dns_state;
+
+/// Kernel-agnostic parameters passed to the elevated TUN helper.
+#[derive(Debug, Clone, Copy)]
+pub struct TunStartSpec<'a> {
+    pub kernel_id: &'a str,
+    pub config_path: &'a Path,
+    pub binary_path: &'a Path,
+    pub ready_port: u16,
+    pub dns_hijack: Option<&'a str>,
+    pub asset_dir: Option<&'a Path>,
+}
 
 /// Installation / readiness of the elevated TUN helper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +62,34 @@ impl fmt::Display for TunError {
 
 impl std::error::Error for TunError {}
 
+/// Parse the `clash_api` external controller port (`127.0.0.1:PORT`) from a sing-box JSON config.
+pub fn parse_clash_api_port(raw: &str) -> Option<u16> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let controller = v
+        .get("experimental")?
+        .get("clash_api")?
+        .get("external_controller")?
+        .as_str()?;
+    let (_, port_str) = controller.rsplit_once(':')?;
+    let port = port_str.parse::<u16>().ok()?;
+    (port > 0).then_some(port)
+}
+
+/// Resolve fixed, safe CLI arguments for an allowlisted kernel binary.
+///
+/// Helpers must derive argv from `kernel_id` rather than trusting arbitrary IPC flags.
+pub fn safe_kernel_run_args(kernel_id: &str, config_path: &str) -> Result<Vec<String>, String> {
+    match kernel_id {
+        "sing-box" => Ok(vec![
+            "--disable-color".into(),
+            "run".into(),
+            "-c".into(),
+            config_path.into(),
+        ]),
+        other => Err(format!("unsupported TUN kernel id: {other}")),
+    }
+}
+
 /// Probe elevated TUN helper availability (no side effects).
 pub fn probe() -> TunServiceState {
     #[cfg(target_os = "linux")]
@@ -73,10 +111,6 @@ pub fn probe() -> TunServiceState {
 }
 
 /// Ensure elevated helper/service is installed when possible.
-///
-/// - Linux: helper must already be on disk (deb/rpm / install script).
-/// - Windows: may prompt UAC once to install/upgrade `tun-service`.
-/// - macOS: may prompt once via SMJobBless to install privileged helper.
 pub fn ensure_installed() -> Result<TunServiceState, TunError> {
     #[cfg(target_os = "windows")]
     {
@@ -96,38 +130,24 @@ pub fn ensure_installed() -> Result<TunServiceState, TunError> {
     }
 }
 
-/// Start TUN capture: elevated in-process `libXray` + DNS hijack after readiness.
-///
-/// Caller must NOT also start a user-space core (`Engine::start`). After Ok,
-/// mixed/API ports should accept connections.
-///
-/// `libxray_path`: path to `libXray.{dylib,so,dll}` (used on Windows for
-/// staging into ProgramData; Linux/macOS helpers resolve trusted copies).
-/// `dns_hijack`: OS DNS override target (default `1.1.1.1`). Do not use the
-/// TUN gateway IP — host DNS to `198.18.0.1:53` is refused.
-/// `asset_dir`: geo assets (and on Windows, optionally `wintun.dll`).
-pub fn start_tun(
-    config_path: &Path,
-    libxray_path: &Path,
-    dns_hijack: Option<&str>,
-    asset_dir: Option<&Path>,
-) -> Result<(), TunError> {
-    let dns = dns_hijack.unwrap_or("1.1.1.1");
+/// Start TUN capture using the elevated platform helper.
+pub fn start_tun(spec: &TunStartSpec<'_>) -> Result<(), TunError> {
+    let _dns = spec.dns_hijack.unwrap_or("8.8.8.8");
     #[cfg(target_os = "linux")]
     {
-        return linux::start_tun(config_path, libxray_path, dns, asset_dir);
+        return linux::start_tun(spec);
     }
     #[cfg(target_os = "windows")]
     {
-        return windows::start_tun(config_path, libxray_path, dns, asset_dir);
+        return windows::start_tun(spec);
     }
     #[cfg(target_os = "macos")]
     {
-        return macos::start_tun(config_path, libxray_path, dns, asset_dir);
+        return macos::start_tun(spec);
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = (config_path, libxray_path, dns, asset_dir);
+        let _ = (spec, _dns);
         Err(not_installed_error())
     }
 }
@@ -136,10 +156,10 @@ pub fn start_tun(
 #[cfg(target_os = "windows")]
 pub fn windows_scm_ensure_installed(
     bundled: &Path,
-    libxray: &Path,
+    kernel_bin: &Path,
     assets: Option<&Path>,
 ) -> Result<(), String> {
-    windows::scm::ensure_installed(bundled, libxray, assets)
+    windows::scm::ensure_installed(bundled, kernel_bin, assets)
 }
 
 #[cfg(target_os = "windows")]
@@ -147,8 +167,6 @@ pub fn windows_scm_uninstall() -> Result<(), String> {
     windows::scm::uninstall()
 }
 
-/// Windows: orphan cleanup entry for scheduled task / CLI (`tun-service orphan-check`).
-/// Returns `true` if the service was uninstalled because the main app is gone.
 #[cfg(target_os = "windows")]
 pub fn windows_orphan_check() -> bool {
     windows::scm::orphan_check_and_cleanup()
@@ -159,7 +177,6 @@ pub fn windows_service_run_dispatcher() -> i32 {
     windows::service::run_dispatcher()
 }
 
-/// Elevated uninstall of the Windows TUN SCM service (UAC).
 #[cfg(target_os = "windows")]
 pub fn windows_uninstall_service() -> Result<(), TunError> {
     let bundled = windows::resolve_tun_service_path()?;
@@ -167,10 +184,6 @@ pub fn windows_uninstall_service() -> Result<(), TunError> {
 }
 
 /// Uninstall the elevated TUN helper/service (best-effort stop first).
-///
-/// - **macOS**: SMJobBless helper via XPC (falls back to admin shell).
-/// - **Windows**: elevated `tun-service uninstall` (UAC).
-/// - **Linux**: `pkexec … uninstall` (also used by deb postrm).
 pub fn uninstall_elevated() -> Result<(), TunError> {
     let _ = stop_tun();
     #[cfg(target_os = "macos")]
@@ -268,3 +281,26 @@ pub fn windows_bind_socket_to_ifindex(
 
 #[cfg(target_os = "macos")]
 mod macos;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_clash_api_port_from_singbox_config() {
+        let cfg = r#"{"experimental":{"clash_api":{"external_controller":"127.0.0.1:29090","secret":"s"}}}"#;
+        assert_eq!(parse_clash_api_port(cfg), Some(29090));
+        assert_eq!(parse_clash_api_port("{}"), None);
+        assert_eq!(
+            parse_clash_api_port(r#"{"experimental":{"clash_api":{"external_controller":"127.0.0.1:0"}}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn derives_safe_kernel_args_for_allowlisted_kernels_only() {
+        let args = safe_kernel_run_args("sing-box", "/run/cfg.json").unwrap();
+        assert_eq!(args, vec!["--disable-color", "run", "-c", "/run/cfg.json"]);
+        assert!(safe_kernel_run_args("arbitrary-bin", "/run/cfg.json").is_err());
+    }
+}

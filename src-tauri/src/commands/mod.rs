@@ -9,8 +9,8 @@ pub use auth::{
 };
 pub use engine::{
     auto_connect_on_startup, cleanup_on_exit, engine_get_state, engine_probe_tun,
-    engine_select_node, engine_start, engine_stop, engine_uninstall_helper,
-    reconcile_stale_runtime, spawn_engine_health_monitor, spawn_traffic_reporter,
+    engine_select_node, engine_start, engine_stop, engine_uninstall_helper, kernel_get_status,
+    kernel_list, reconcile_stale_runtime, spawn_engine_health_monitor, spawn_traffic_reporter,
     spawn_traffic_sampler, EngineAppState,
 };
 pub use network::ping_nodes;

@@ -441,9 +441,9 @@ export default function HomePage() {
               ) : (
                 <div className="flex shrink-0 items-center gap-1.5">
                   <img
-                    src="/logo.png"
+                    src={connected ? "/logo-connected.png" : "/logo-disconnected.png"}
                     alt=""
-                    className="size-3.5 rounded-[4px] object-cover opacity-80"
+                    className="size-3.5 rounded-[4px] object-cover transition-opacity duration-200"
                     draggable={false}
                   />
                   <span className="text-[11px] font-medium tracking-wide text-[#9aa0a6]">

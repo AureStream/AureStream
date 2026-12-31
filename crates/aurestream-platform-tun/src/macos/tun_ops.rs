@@ -158,7 +158,11 @@ fn read_search_domains(service: &str) -> Vec<String> {
     if out.contains("aren't any") || out.to_lowercase().contains("error") {
         return Vec::new();
     }
-    crate::dns_policy::parse_search_domains(&out)
+    out.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('~'))
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn detect_active_network_service() -> Result<String, String> {

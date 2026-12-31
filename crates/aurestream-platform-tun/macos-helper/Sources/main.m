@@ -109,7 +109,7 @@ static NSString *const kBlessedPlistPath =
 static NSString *const kClientRequirement =
     @"identifier \"com.root.aurestream\" and certificate leaf = "
     @"H\"8cd4e1d490e21a4f412a8784393087d93ad15bbd\"";
-static NSString *const kLibXrayRequirement =
+static NSString *const kKernelBinaryRequirement =
     @"certificate leaf = H\"8cd4e1d490e21a4f412a8784393087d93ad15bbd\"";
 static NSString *const kExpectedBundleId = @"com.root.aurestream";
 
@@ -247,37 +247,29 @@ static BOOL validateClient(NSXPCConnection *connection) {
 }
 
 // ============================================================================
-// libXray signature verification, path derivation, and in-process FFI
+// Kernel signature verification and caller-bundle path derivation
 // ============================================================================
 
-typedef char *(*CGoInvokeFn)(const char *);
-typedef void (*CGoFreeFn)(char *);
-
-static void *gLibXrayHandle = NULL;
-static CGoInvokeFn gCGoInvoke = NULL;
-static CGoFreeFn gCGoFree = NULL;
-static NSString *gLoadedLibXrayPath = nil;
-
-static BOOL verifyLibXraySignature(NSString *dylibPath) {
-    if (dylibPath.length == 0) {
+static BOOL verifyKernelSignature(NSString *binaryPath) {
+    if (binaryPath.length == 0) {
         return NO;
     }
-    NSURL *url = [NSURL fileURLWithPath:dylibPath];
+    NSURL *url = [NSURL fileURLWithPath:binaryPath];
     SecStaticCodeRef staticCode = NULL;
     OSStatus status = SecStaticCodeCreateWithPath(
         (__bridge CFURLRef)url, kSecCSDefaultFlags, &staticCode);
     if (status != errSecSuccess || staticCode == NULL) {
-        NSLog(@"[helper] verifyLibXraySignature: SecStaticCodeCreateWithPath(%@) failed: %d",
-              dylibPath, (int)status);
+        NSLog(@"[helper] verifyKernelSignature: SecStaticCodeCreateWithPath(%@) failed: %d",
+              binaryPath, (int)status);
         if (staticCode) CFRelease(staticCode);
         return NO;
     }
 
     SecRequirementRef requirement = NULL;
     status = SecRequirementCreateWithString(
-        (__bridge CFStringRef)kLibXrayRequirement, kSecCSDefaultFlags, &requirement);
+        (__bridge CFStringRef)kKernelBinaryRequirement, kSecCSDefaultFlags, &requirement);
     if (status != errSecSuccess || requirement == NULL) {
-        NSLog(@"[helper] verifyLibXraySignature: SecRequirementCreateWithString failed: %d",
+        NSLog(@"[helper] verifyKernelSignature: SecRequirementCreateWithString failed: %d",
               (int)status);
         CFRelease(staticCode);
         if (requirement) CFRelease(requirement);
@@ -293,20 +285,19 @@ static BOOL verifyLibXraySignature(NSString *dylibPath) {
     }
 
 #ifdef AURESTREAM_ALLOW_UNSIGNED_HELPER_CLIENTS
-    NSLog(@"[helper] verifyLibXraySignature failed (%d) for %@, allowing (dev build)",
-          (int)status, dylibPath);
+    NSLog(@"[helper] verifyKernelSignature failed (%d) for %@, allowing (dev build)",
+          (int)status, binaryPath);
     return YES;
 #else
-    NSLog(@"[helper] verifyLibXraySignature failed (%d) for %@, rejecting",
-          (int)status, dylibPath);
+    NSLog(@"[helper] verifyKernelSignature failed (%d) for %@, rejecting",
+          (int)status, binaryPath);
     return NO;
 #endif
 }
 
-// Derive the absolute path to the caller's bundled libXray.dylib strictly from
-// the verified caller SecCode app bundle. Tauri v2 places `"resources/**/*"`
-// under Contents/Resources/resources/libXray.dylib or Contents/Resources/libXray.dylib.
-static NSString *copyCallerLibXrayPath(NSXPCConnection *connection, NSString **assetDirOut) {
+// Derive the absolute path to the caller's bundled `sing-box` binary strictly
+// from the verified caller SecCode app bundle.
+static NSString *copyCallerKernelBinaryPath(NSXPCConnection *connection) {
     SecCodeRef code = copyClientSecCode(connection);
     if (code == NULL) {
         return nil;
@@ -342,188 +333,32 @@ static NSString *copyCallerLibXrayPath(NSXPCConnection *connection, NSString **a
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
     if ([appBundlePath.pathExtension isEqualToString:@"app"]) {
         [candidates addObject:[appBundlePath stringByAppendingPathComponent:
-                               @"Contents/Resources/resources/libXray.dylib"]];
+                               @"Contents/Resources/resources/kernels/sing-box"]];
         [candidates addObject:[appBundlePath stringByAppendingPathComponent:
-                               @"Contents/Resources/libXray.dylib"]];
+                               @"Contents/Resources/kernels/sing-box"]];
+        [candidates addObject:[appBundlePath stringByAppendingPathComponent:
+                               @"Contents/MacOS/kernels/sing-box"]];
     }
 #ifdef AURESTREAM_ALLOW_UNSIGNED_HELPER_CLIENTS
     NSString *dir = [callerPath stringByDeletingLastPathComponent];
-    [candidates addObject:[dir stringByAppendingPathComponent:@"resources/libXray.dylib"]];
-    [candidates addObject:[dir stringByAppendingPathComponent:@"libXray.dylib"]];
+    [candidates addObject:[dir stringByAppendingPathComponent:@"resources/kernels/sing-box"]];
+    [candidates addObject:[dir stringByAppendingPathComponent:@"kernels/sing-box"]];
 #endif
 
     for (NSString *candidate in candidates) {
         BOOL isDir = NO;
         if ([fm fileExistsAtPath:candidate isDirectory:&isDir] && !isDir) {
-            if (assetDirOut) {
-                *assetDirOut = [candidate stringByDeletingLastPathComponent];
-            }
             return candidate;
         }
     }
 
-    NSLog(@"[helper] derived libXray.dylib path does not exist (caller=%@ candidates=%@)",
+    NSLog(@"[helper] derived sing-box path does not exist (caller=%@ candidates=%@)",
           callerPath, candidates);
     return nil;
 }
 
-static NSString *ensureLibXrayLoadedLocked(NSString *dylibPath) {
-    if (gLibXrayHandle != NULL) {
-        if (gLoadedLibXrayPath && ![gLoadedLibXrayPath isEqualToString:dylibPath]) {
-            NSLog(@"[helper] reusing already-loaded libXray at %@ (requested %@)",
-                  gLoadedLibXrayPath, dylibPath);
-        }
-        return nil;
-    }
-
-    if (!verifyLibXraySignature(dylibPath)) {
-        return [NSString stringWithFormat:@"libXray signature verification failed: %@", dylibPath];
-    }
-
-    void *handle = dlopen(dylibPath.UTF8String, RTLD_NOW | RTLD_LOCAL);
-    if (handle == NULL) {
-        const char *err = dlerror();
-        return [NSString stringWithFormat:@"dlopen(%@) failed: %s",
-                dylibPath, err ? err : "unknown error"];
-    }
-
-    CGoInvokeFn invokeFn = (CGoInvokeFn)dlsym(handle, "CGoInvoke");
-    CGoFreeFn freeFn = (CGoFreeFn)dlsym(handle, "CGoFree");
-    if (invokeFn == NULL || freeFn == NULL) {
-        dlclose(handle);
-        return @"libXray missing CGoInvoke or CGoFree symbol";
-    }
-
-    gLibXrayHandle = handle;
-    gCGoInvoke = invokeFn;
-    gCGoFree = freeFn;
-    gLoadedLibXrayPath = [dylibPath copy];
-    NSLog(@"[helper] loaded libXray from %@", dylibPath);
-    return nil;
-}
-
-static BOOL invokeLibXray(NSString *method,
-                          NSDictionary *payload,
-                          NSDictionary **dataOut,
-                          NSString **errorOut) {
-    if (gCGoInvoke == NULL || gCGoFree == NULL) {
-        if (errorOut) *errorOut = @"libXray is not loaded";
-        return NO;
-    }
-
-    NSMutableDictionary *req = [NSMutableDictionary dictionaryWithObjectsAndKeys:
-        @(3), @"apiVersion",
-        method, @"method",
-        nil];
-    if (payload != nil) {
-        req[@"payload"] = payload;
-    }
-
-    NSError *jsonErr = nil;
-    NSData *reqData = [NSJSONSerialization dataWithJSONObject:req options:0 error:&jsonErr];
-    if (reqData == nil) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"serialize libXray %@ request failed: %@",
-                         method, jsonErr.localizedDescription ?: @"unknown"];
-        }
-        return NO;
-    }
-
-    NSString *reqStr = [[NSString alloc] initWithData:reqData encoding:NSUTF8StringEncoding];
-    char *rawResp = gCGoInvoke(reqStr.UTF8String);
-    if (rawResp == NULL) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"libXray CGoInvoke(%@) returned NULL", method];
-        }
-        return NO;
-    }
-
-    NSString *respStr = [NSString stringWithUTF8String:rawResp];
-    gCGoFree(rawResp);
-
-    if (respStr == nil) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"libXray %@ returned invalid UTF-8", method];
-        }
-        return NO;
-    }
-
-    NSData *respData = [respStr dataUsingEncoding:NSUTF8StringEncoding];
-    id respObj = [NSJSONSerialization JSONObjectWithData:respData options:0 error:&jsonErr];
-    if (![respObj isKindOfClass:[NSDictionary class]]) {
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"libXray %@ returned invalid JSON: %@",
-                         method, jsonErr.localizedDescription ?: respStr];
-        }
-        return NO;
-    }
-
-    NSDictionary *envelope = (NSDictionary *)respObj;
-    NSNumber *success = envelope[@"success"];
-    if (![success isKindOfClass:[NSNumber class]] || !success.boolValue) {
-        NSString *errMsg = [envelope[@"error"] isKindOfClass:[NSString class]]
-            ? envelope[@"error"]
-            : @"unknown libXray error";
-        if (errorOut) {
-            *errorOut = [NSString stringWithFormat:@"libXray %@: %@", method, errMsg];
-        }
-        return NO;
-    }
-
-    if (dataOut) {
-        id data = envelope[@"data"];
-        *dataOut = [data isKindOfClass:[NSDictionary class]] ? (NSDictionary *)data : nil;
-    }
-    return YES;
-}
-
-static BOOL isLibXrayRunning(void) {
-    if (gCGoInvoke == NULL || gCGoFree == NULL) return NO;
-    NSDictionary *data = nil;
-    if (!invokeLibXray(@"getXrayState", nil, &data, nil)) {
-        return NO;
-    }
-    NSNumber *running = data[@"running"];
-    return [running isKindOfClass:[NSNumber class]] && running.boolValue;
-}
-
-static void stopLibXrayBestEffort(void) {
-    if (gCGoInvoke == NULL || gCGoFree == NULL) return;
-    NSString *err = nil;
-    if (!invokeLibXray(@"stopXray", nil, nil, &err)) {
-        NSLog(@"[helper] libXray stopXray warning: %@", err);
-    }
-}
-
-static NSString *injectAssetDirIntoConfigJson(NSString *rawJson, NSString *assetDir) {
-    if (assetDir.length == 0) {
-        return rawJson;
-    }
-    NSData *data = [rawJson dataUsingEncoding:NSUTF8StringEncoding];
-    if (data == nil) {
-        return rawJson;
-    }
-    id parsed = [NSJSONSerialization JSONObjectWithData:data
-                                                options:NSJSONReadingMutableContainers
-                                                  error:nil];
-    if (![parsed isKindOfClass:[NSMutableDictionary class]]) {
-        return rawJson;
-    }
-    NSMutableDictionary *root = (NSMutableDictionary *)parsed;
-    id existingEnv = root[@"env"];
-    NSMutableDictionary *envDict = [existingEnv isKindOfClass:[NSMutableDictionary class]]
-        ? (NSMutableDictionary *)existingEnv
-        : [NSMutableDictionary dictionary];
-    envDict[@"xray.location.asset"] = assetDir;
-    root[@"env"] = envDict;
-
-    NSData *outData = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
-    if (outData == nil) {
-        return rawJson;
-    }
-    NSString *outStr = [[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding];
-    return outStr ?: rawJson;
-}
+// In-process libXray FFI removed: helper now supervises trusted `sing-box`
+// via `posix_spawn` (see `startSingBoxWithConfigPath:`).
 
 // ============================================================================
 // Parameter validation
@@ -924,6 +759,12 @@ static void removeOwnedScopedDefaultRoute(NSString *interfaceName, NSString *gat
     }
 }
 
+static pid_t gActiveSingBoxPid = 0;
+
+static BOOL isKernelChildAlive(void) {
+    return gActiveSingBoxPid > 0 && kill(gActiveSingBoxPid, 0) == 0;
+}
+
 static NSString *installTunRoutesFromConfig(NSString *configPath,
                                             NSString **scopedInterfaceOut,
                                             NSString **scopedGatewayOut,
@@ -946,11 +787,11 @@ static NSString *installTunRoutesFromConfig(NSString *configPath,
 
     BOOL interfaceReady = NO;
     for (int attempt = 0; attempt < 250; attempt++) {
-        if (!isLibXrayRunning()) {
+        if (!isKernelChildAlive()) {
             if (ownsScopedRoute) {
                 removeOwnedScopedDefaultRoute(outboundInterface, scopedGateway);
             }
-            return @"libXray stopped before the TUN interface became ready";
+            return @"sing-box stopped before the TUN interface became ready";
         }
         if (if_nametoindex(interfaceName.UTF8String) != 0) {
             interfaceReady = YES;
@@ -996,7 +837,10 @@ static NSString *installTunRoutesFromConfig(NSString *configPath,
     return nil;
 }
 
-static void reapSingBoxPid(pid_t pid);
+// ------------------------------------------------------------------
+// stopSingBox
+// ------------------------------------------------------------------
+static void reapSingBoxPid(pid_t pid) {
 
 // ============================================================================
 // Service
@@ -1007,7 +851,7 @@ static void reapSingBoxPid(pid_t pid);
 
 @implementation HelperService {
     dispatch_queue_t _stateQueue;
-    BOOL _xrayRunning;
+    pid_t _singBoxPid;
     __weak NSXPCConnection *_activeConnection;
     NSString *_activeScopedInterface;
     NSString *_activeScopedGateway;
@@ -1057,6 +901,8 @@ static void reapSingBoxPid(pid_t pid);
     reply([NSString stringWithFormat:@"pong pid=%d uid=%d", getpid(), getuid()]);
 }
 
+static void reapSingBoxPid(pid_t pid);
+
 // ------------------------------------------------------------------
 // startSingBox
 // ------------------------------------------------------------------
@@ -1079,74 +925,67 @@ static void reapSingBoxPid(pid_t pid);
         reply(0, @"no current XPC connection");
         return;
     }
-    NSString *assetDir = nil;
-    NSString *dylibPath = copyCallerLibXrayPath(conn, &assetDir);
-    if (dylibPath == nil) {
-        reply(0, @"failed to derive libXray.dylib path from caller SecCode");
+    NSString *binaryPath = copyCallerKernelBinaryPath(conn);
+    if (binaryPath == nil) {
+        reply(0, @"failed to derive sing-box path from caller SecCode");
+        return;
+    }
+    if (!verifyKernelSignature(binaryPath)) {
+        reply(0, [NSString stringWithFormat:@"sing-box signature verification failed: %@", binaryPath]);
         return;
     }
 
     __block int resultPid = 0;
     __block NSString *resultErr = nil;
     dispatch_sync(_stateQueue, ^{
-        if (self->_xrayRunning || isLibXrayRunning()) {
-            NSLog(@"[helper] stopping prior in-process libXray before new start");
-            stopLibXrayBestEffort();
-            self->_xrayRunning = NO;
+        if (self->_singBoxPid > 0) {
+            NSLog(@"[helper] stopping prior sing-box pid=%d before new start", self->_singBoxPid);
+            reapSingBoxPid(self->_singBoxPid);
+            self->_singBoxPid = 0;
             self->_activeConnection = nil;
             [self clearActiveScopedRouteLocked];
         }
 
-        NSString *loadErr = ensureLibXrayLoadedLocked(dylibPath);
-        if (loadErr != nil) {
-            resultErr = loadErr;
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attr, 0);
+
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, logPath.UTF8String,
+                                         O_WRONLY | O_CREAT | O_APPEND, 0644);
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, logPath.UTF8String,
+                                         O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+        char *const argv[] = {
+            (char *)binaryPath.UTF8String,
+            (char *)"--disable-color",
+            (char *)"run",
+            (char *)"-c",
+            (char *)configPath.UTF8String,
+            NULL
+        };
+
+        pid_t child = 0;
+        extern char **environ;
+        int rc = posix_spawn(&child, binaryPath.UTF8String, &actions, &attr, argv, environ);
+        posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attr);
+
+        if (rc != 0 || child <= 0) {
+            resultErr = [NSString stringWithFormat:@"posix_spawn(%@) failed: %d (%s)",
+                         binaryPath, rc, strerror(rc)];
             return;
         }
 
-        NSError *readErr = nil;
-        NSString *rawConfig = [NSString stringWithContentsOfFile:configPath
-                                                        encoding:NSUTF8StringEncoding
-                                                           error:&readErr];
-        if (rawConfig == nil) {
-            resultErr = [NSString stringWithFormat:@"read config failed: %@",
-                         readErr.localizedDescription ?: @"unknown error"];
-            return;
-        }
-
-        if (assetDir.length > 0) {
-            setenv("XRAY_LOCATION_ASSET", assetDir.UTF8String, 1);
-        }
-        NSString *effectiveJson = injectAssetDirIntoConfigJson(rawConfig, assetDir);
-
-        NSString *runErr = nil;
-        if (!invokeLibXray(@"runXray", @{ @"xrayJson": effectiveJson }, nil, &runErr)) {
-            resultErr = runErr ?: @"libXray runXray failed";
-            return;
-        }
-
-        NSString *scopedInterface = nil;
-        NSString *scopedGateway = nil;
-        BOOL ownsScopedRoute = NO;
-        NSString *routeError = installTunRoutesFromConfig(configPath,
-                                                           &scopedInterface,
-                                                           &scopedGateway,
-                                                           &ownsScopedRoute);
-        if (routeError) {
-            NSLog(@"[helper] TUN route setup failed: %@", routeError);
-            stopLibXrayBestEffort();
-            resultErr = routeError;
-            return;
-        }
-
-        self->_xrayRunning = YES;
+        self->_singBoxPid = child;
+        gActiveSingBoxPid = child;
         self->_activeConnection = conn;
-        self->_activeScopedInterface = scopedInterface;
-        self->_activeScopedGateway = scopedGateway;
-        self->_ownsActiveScopedRoute = ownsScopedRoute;
-
-        resultPid = getpid();
-        NSLog(@"[helper] started in-process libXray pid=%d config=%@ assetDir=%@",
-              resultPid, configPath, assetDir ?: @"(none)");
+        resultPid = (int)child;
+        NSLog(@"[helper] started sing-box pid=%d binary=%@ config=%@",
+              resultPid, binaryPath, configPath);
     });
 
     reply(resultPid, resultErr);
@@ -1215,23 +1054,15 @@ static int killListenersOnPort(int port) {
 
 - (void)stopSingBoxWithReply:(void (^)(NSString *))reply {
     dispatch_sync(_stateQueue, ^{
-        if (self->_xrayRunning || isLibXrayRunning()) {
-            NSLog(@"[helper] stopping in-process libXray");
-            stopLibXrayBestEffort();
+        if (self->_singBoxPid > 0) {
+            NSLog(@"[helper] stopping sing-box pid=%d", self->_singBoxPid);
+            reapSingBoxPid(self->_singBoxPid);
+            self->_singBoxPid = 0;
+            gActiveSingBoxPid = 0;
         }
-        self->_xrayRunning = NO;
         self->_activeConnection = nil;
         [self clearActiveScopedRouteLocked];
     });
-
-    // Always sweep the proxy/controller ports afterwards (never kills self).
-    [self ensurePortFree:2345 reply:^(int killed, NSString *error) {
-        NSLog(@"[helper] ensurePortFree(2345) killed=%d err=%@", killed, error ?: @"nil");
-    }];
-    [self ensurePortFree:9191 reply:^(int killed, NSString *error) {
-        NSLog(@"[helper] ensurePortFree(9191) killed=%d err=%@", killed, error ?: @"nil");
-    }];
-
     reply(nil);
 }
 
@@ -1254,14 +1085,14 @@ static int killListenersOnPort(int port) {
 - (void)reloadSingBoxWithReply:(void (^)(NSString *))reply {
     __block BOOL running = NO;
     dispatch_sync(_stateQueue, ^{
-        running = self->_xrayRunning || isLibXrayRunning();
+        running = (self->_singBoxPid > 0);
     });
     if (!running) {
         reply(@"no core instance is currently running");
         return;
     }
-    NSLog(@"[helper] reloadSingBox refused (libXray has no SIGHUP reload; use start again)");
-    reply(@"reload via SIGHUP is not supported for Xray-core; call startSingBox again");
+    NSLog(@"[helper] reloadSingBox refused (use clash_api hot switch or restart)");
+    reply(@"reload via SIGHUP is not supported; use clash_api or restart");
 }
 
 // ------------------------------------------------------------------
@@ -1397,11 +1228,12 @@ static int killListenersOnPort(int port) {
 // ------------------------------------------------------------------
 - (void)uninstallSelfWithReply:(void (^)(NSString *))reply {
     dispatch_sync(_stateQueue, ^{
-        if (self->_xrayRunning || isLibXrayRunning()) {
-            stopLibXrayBestEffort();
-            NSLog(@"[helper] stopped in-process libXray before uninstall");
+        if (self->_singBoxPid > 0) {
+            reapSingBoxPid(self->_singBoxPid);
+            NSLog(@"[helper] stopped sing-box pid=%d before uninstall", self->_singBoxPid);
+            self->_singBoxPid = 0;
+            gActiveSingBoxPid = 0;
         }
-        self->_xrayRunning = NO;
         self->_activeConnection = nil;
         [self clearActiveScopedRouteLocked];
     });

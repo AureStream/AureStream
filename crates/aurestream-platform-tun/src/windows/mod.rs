@@ -1,7 +1,4 @@
 //! Windows TUN via SCM service `AureStreamTunService` (one-time UAC install).
-//!
-//! Client (non-elevated): probe / ensure_installed / start_service_with_args / stop.
-//! Service binary (`tun-service.exe`): elevated install + ServiceMain (spawn core + DNS).
 
 #![cfg(target_os = "windows")]
 
@@ -11,12 +8,10 @@ pub(crate) mod outbound_if;
 pub mod scm;
 pub mod service;
 
-use crate::config_patch;
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{not_installed_error, TunError, TunServiceState};
+use super::{not_installed_error, TunError, TunServiceState, TunStartSpec};
 
 pub const SERVICE_NAME: &str = "AureStreamTunService";
 pub const SERVICE_DISPLAY_NAME: &str = "AureStream TUN Service";
@@ -34,7 +29,7 @@ pub fn probe() -> TunServiceState {
     }
 }
 
-/// Resolve bundled `tun-service.exe` (Tauri externalBin / next to app / env).
+/// Resolve bundled `tun-service.exe`.
 pub fn resolve_tun_service_path() -> Result<PathBuf, TunError> {
     if let Ok(p) = std::env::var("AURESTREAM_TUN_SERVICE_PATH") {
         let path = PathBuf::from(p);
@@ -55,11 +50,9 @@ pub fn resolve_tun_service_path() -> Result<PathBuf, TunError> {
                     return Ok(c);
                 }
             }
-            // Tauri sometimes nests sidecars
             if let Ok(rd) = std::fs::read_dir(dir) {
                 for e in rd.flatten() {
-                    let n = e.file_name();
-                    let s = n.to_string_lossy();
+                    let s = e.file_name().to_string_lossy().into_owned();
                     if s.starts_with("tun-service") && s.ends_with(".exe") && e.path().is_file() {
                         return Ok(e.path());
                     }
@@ -75,8 +68,7 @@ pub fn resolve_tun_service_path() -> Result<PathBuf, TunError> {
     ] {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
-                let n = e.file_name();
-                let s = n.to_string_lossy();
+                let s = e.file_name().to_string_lossy().into_owned();
                 if s.starts_with("tun-service") && s.ends_with(".exe") && e.path().is_file() {
                     return Ok(e.path());
                 }
@@ -90,9 +82,37 @@ pub fn resolve_tun_service_path() -> Result<PathBuf, TunError> {
 }
 
 fn resolve_bundled_core_path() -> Result<PathBuf, TunError> {
-    aurestream_engine::resolve_libxray_path().map_err(|e| {
-        TunError::not_installed(format!("未找到 libXray.dll，请重新下载内核后重试: {e}"))
-    })
+    if let Ok(p) = std::env::var("AURESTREAM_SINGBOX_PATH") {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for candidate in [
+                dir.join("resources").join("kernels").join("sing-box.exe"),
+                dir.join("kernels").join("sing-box.exe"),
+                dir.join("sing-box.exe"),
+            ] {
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    for candidate in [
+        "src-tauri/resources/kernels/sing-box.exe",
+        "../src-tauri/resources/kernels/sing-box.exe",
+    ] {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    Err(TunError::not_installed(
+        "未找到 sing-box.exe，请运行 pnpm download-kernels 后重试。",
+    ))
 }
 
 fn resolve_asset_dir_for_core(core: &Path) -> Option<PathBuf> {
@@ -103,15 +123,14 @@ fn resolve_asset_dir_for_core(core: &Path) -> Option<PathBuf> {
     };
     [
         parent.to_path_buf(),
+        parent.parent()?.to_path_buf(),
         parent.join("resources"),
-        parent.parent()?.join("resources"),
         PathBuf::from("src-tauri/resources"),
     ]
     .into_iter()
     .find(|dir| dir.join("wintun.dll").is_file() || dir.join(arch_wintun).is_file())
 }
 
-/// One-time UAC install / upgrade of the SCM service when needed.
 pub fn ensure_installed() -> Result<TunServiceState, TunError> {
     let core = resolve_bundled_core_path()?;
     let assets = resolve_asset_dir_for_core(&core);
@@ -138,7 +157,7 @@ fn ensure_installed_with_core(
         }
         (_, scm::Freshness::MissingBinary, _) => {
             return Err(TunError::not_installed(format!(
-                "bundled core missing: {}",
+                "bundled kernel missing: {}",
                 core.display()
             )));
         }
@@ -154,117 +173,60 @@ fn ensure_installed_with_core(
             })?;
         }
     }
-    // Record main app path ASAP so orphan cleanup can find us after delete.
     if let Ok(exe) = std::env::current_exe() {
         scm::write_app_exe_marker(&exe);
     }
     Ok(probe())
 }
 
-pub fn start_tun(
-    config_path: &Path,
-    libxray_path: &Path,
-    dns_hijack: &str,
-    asset_dir: Option<&Path>,
-) -> Result<(), TunError> {
-    // Ensure service present (may prompt UAC once).
-    let state = ensure_installed_with_core(libxray_path, asset_dir)?;
+pub fn start_tun(spec: &TunStartSpec<'_>) -> Result<(), TunError> {
+    if spec.kernel_id != "sing-box" {
+        return Err(TunError::failed(
+            "unsupported_kernel",
+            format!("Windows TUN 服务暂不支持内核: {}", spec.kernel_id),
+        ));
+    }
+
+    let state = ensure_installed_with_core(spec.binary_path, spec.asset_dir)?;
     if matches!(state, TunServiceState::NotInstalled) {
         return Err(not_installed_error());
     }
 
-    // Avoid Hyper-V / wrong NIC: bind TUN outbounds to default route interface.
-    match outbound_if::resolve_default_outbound_interface() {
-        Ok(iface) => {
-            match config_patch::patch_tun_config_outbounds_interface(
-                &config_path.to_string_lossy(),
-                &iface,
-            ) {
-                Ok(true) => log::info!("[tun/win] patched autoOutboundsInterface -> {iface}"),
-                Ok(false) => log::debug!("[tun/win] autoOutboundsInterface already {iface}"),
-                Err(e) => {
-                    return Err(TunError::failed(
-                        "tun_route_patch",
-                        format!("准备代理节点绕行路由失败: {e}"),
-                    ));
-                }
-            }
-            let original_dns: Vec<String> = dns::enumerate_interfaces()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|it| it.alias == iface || it.alias.eq_ignore_ascii_case(&iface))
-                .flat_map(|it| {
-                    dns::parse_nameserver_value(&it.current_dns)
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            match crate::dns_policy::patch_tun_intranet_dns(
-                &config_path.to_string_lossy(),
-                &original_dns,
-                &[],
-            ) {
-                Ok(true) => log::info!(
-                    "[tun/win] patched intranet DNS private={:?}",
-                    crate::dns_policy::private_dns_servers(&original_dns)
-                ),
-                Ok(false) => log::debug!("[tun/win] intranet DNS patch unchanged"),
-                Err(e) => log::warn!("[tun/win] intranet DNS patch skipped: {e}"),
-            }
-        }
-        Err(e) => {
-            return Err(TunError::failed(
-                "tun_outbound_interface",
-                format!("无法确定代理流量的物理出口网卡: {e}"),
-            ));
-        }
-    }
-
-    let config = config_path
+    let config = spec
+        .config_path
         .to_str()
         .ok_or_else(|| TunError::failed("bad_path", "config path is not UTF-8"))?;
-    let dns = if dns_hijack.trim().is_empty() {
-        "1.1.1.1"
-    } else {
-        dns_hijack.trim()
-    };
+    let dns = spec
+        .dns_hijack
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("8.8.8.8");
 
-    // Record main app path for orphan cleanup.
-    if let Some(app_exe) = std::env::current_exe()
-        .ok()
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            libxray_path
-                .parent()
-                .map(|d| d.join("AureStream.exe"))
-                .filter(|p| p.is_file())
-        })
-        .or_else(|| {
-            libxray_path
-                .parent()
-                .map(|d| d.join("aurestream.exe"))
-                .filter(|p| p.is_file())
-        })
-    {
+    if let Some(app_exe) = std::env::current_exe().ok().filter(|p| p.is_file()) {
         scm::write_app_exe_marker(&app_exe);
     }
 
-    // Bind this service session to the exact app process that requested it.
-    // The service opens a process handle before spawning the core, so later PID
-    // reuse cannot keep an orphaned TUN session alive.
     let app_pid = std::process::id().to_string();
-    log::info!("[tun/win] StartService config={config} dns={dns} kernel=xray app_pid={app_pid}");
+    log::info!(
+        "[tun/win] StartService config={config} dns={dns} kernel={} app_pid={app_pid}",
+        spec.kernel_id
+    );
     scm::start_service_with_args(&[config, dns, &app_pid])
         .map_err(|e| TunError::failed("tun_service_start", format!("启动虚拟网卡服务失败: {e}")))?;
 
-    // Service reports Running after core API ready + DNS hijack; double-check API.
-    let api_port = parse_api_port(config_path).unwrap_or(10809);
-    if !wait_api(api_port) {
+    let ready_port = if spec.ready_port > 0 {
+        spec.ready_port
+    } else {
+        std::fs::read_to_string(spec.config_path)
+            .ok()
+            .and_then(|raw| crate::parse_clash_api_port(&raw))
+            .unwrap_or(9090)
+    };
+
+    if !wait_api(ready_port) {
         let _ = scm::stop_service();
         return Err(TunError::failed(
             "tun_start_timeout",
-            format!("虚拟网卡内核启动超时（API :{api_port} 未就绪）"),
+            format!("虚拟网卡内核启动超时（API :{ready_port} 未就绪）"),
         ));
     }
 
@@ -278,11 +240,6 @@ pub fn stop_tun() -> Result<(), TunError> {
     Ok(())
 }
 
-fn parse_api_port(path: &Path) -> Option<u16> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    Some(service::parse_api_port_from_config_text(&raw))
-}
-
 fn wait_api(port: u16) -> bool {
     use std::net::TcpStream;
     let deadline = Instant::now() + READY_TIMEOUT;
@@ -292,12 +249,10 @@ fn wait_api(port: u16) -> bool {
         {
             return true;
         }
-        // Service may still be starting.
         if matches!(
             scm::query_state(),
             scm::QueriedState::Stopped | scm::QueriedState::NotInstalled
         ) {
-            // Give a brief grace then fail.
             std::thread::sleep(POLL);
             if matches!(
                 scm::query_state(),

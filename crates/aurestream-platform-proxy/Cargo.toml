@@ -1,8 +1,8 @@
 [package]
 name = "aurestream-platform-proxy"
-version = "0.1.0"
-edition = "2021"
-description = "OS system proxy set/clear for AureStream MVP (no TUN)"
+version.workspace = true
+edition.workspace = true
+description = "OS system proxy set/clear for AureStream"
 
 [dependencies]
 log = "0.4"

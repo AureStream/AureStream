@@ -7,14 +7,13 @@ mod service;
 
 pub use service::helper_main;
 
-use super::{not_installed_error, TunError, TunServiceState};
+use super::{not_installed_error, TunError, TunServiceState, TunStartSpec};
 use std::path::{Path, PathBuf};
 
 pub const HELPER_PATH: &str = "/usr/lib/AureStream/aurestream-tun-helper";
-const TRUSTED_LIBXRAY_PATHS: [&str; 3] = [
-    "/usr/lib/AureStream/libXray.so",
-    "/usr/lib/AureStream/resources/libXray.so",
-    "/usr/lib/AureStream/resources/resources/libXray.so",
+const TRUSTED_SINGBOX_PATHS: [&str; 2] = [
+    "/usr/lib/AureStream/kernels/sing-box",
+    "/usr/lib/AureStream/sing-box",
 ];
 const SOCKET_UNIT: &str = "/etc/systemd/system/aurestream-tun.socket";
 
@@ -22,13 +21,11 @@ pub fn probe() -> TunServiceState {
     if !helper_path().is_file() {
         return TunServiceState::NotInstalled;
     }
-    // A previous helper may still be running even when the new libXray asset
-    // has not been installed. Keep it visible so startup cleanup can stop it.
     let status = client::status();
     if matches!(status.as_deref(), Ok("running")) {
         return TunServiceState::Running;
     }
-    if !TRUSTED_LIBXRAY_PATHS
+    if !TRUSTED_SINGBOX_PATHS
         .iter()
         .any(|path| Path::new(path).is_file())
     {
@@ -55,22 +52,23 @@ fn control_plane_installed() -> bool {
     protocol::socket_path().exists() || Path::new(SOCKET_UNIT).is_file()
 }
 
-pub fn start_tun(
-    config_path: &Path,
-    _libxray_path: &Path,
-    dns_hijack: &str,
-    _asset_dir: Option<&Path>,
-) -> Result<(), TunError> {
+pub fn start_tun(spec: &TunStartSpec<'_>) -> Result<(), TunError> {
     if !helper_path().is_file() {
         return Err(not_installed_error());
     }
-    if !TRUSTED_LIBXRAY_PATHS
+    if spec.kernel_id != "sing-box" {
+        return Err(TunError::failed(
+            "unsupported_kernel",
+            format!("Linux TUN Helper 暂不支持内核: {}", spec.kernel_id),
+        ));
+    }
+    if !TRUSTED_SINGBOX_PATHS
         .iter()
         .any(|path| Path::new(path).is_file())
     {
         return Err(TunError::failed(
-            "libxray_missing",
-            "虚拟网卡组件版本过旧。请运行 scripts/install-linux-tun-helper.sh 安装当前 Helper 和 libXray.so。",
+            "kernel_missing",
+            "受信任目录中未找到 sing-box 内核。请运行 scripts/install-linux-tun-helper.sh 或使用 deb/rpm 安装包。",
         ));
     }
     if !control_plane_installed() {
@@ -83,24 +81,9 @@ pub fn start_tun(
     let iface = detect_active_iface().map_err(|e| {
         TunError::failed(
             "tun_outbound_interface",
-            format!("无法确定代理流量的物理出口网卡: {e}"),
+            format!("无法确定物理出口网卡: {e}"),
         )
     })?;
-    match super::config_patch::patch_tun_config_outbounds_interface(
-        config_path.to_str().ok_or_else(|| {
-            TunError::failed("bad_path", "config path is not UTF-8")
-        })?,
-        &iface,
-    ) {
-        Ok(true) => log::info!("[tun/linux] patched outbound interface -> {iface}"),
-        Ok(false) => log::debug!("[tun/linux] outbound interface already {iface}"),
-        Err(e) => {
-            return Err(TunError::failed(
-                "tun_route_patch",
-                format!("准备代理节点绕行路由失败: {e}"),
-            ));
-        }
-    }
 
     let original_dns = match capture_original_dns(&iface) {
         Ok(dns) => {
@@ -110,59 +93,59 @@ pub fn start_tun(
                 .collect::<Vec<_>>()
         }
         Err(e) => {
-            log::warn!("[tun/linux] DNS capture failed (continuing without hijack restore): {e}");
+            log::warn!("[tun/linux] DNS capture failed (continuing): {e}");
             Vec::new()
         }
     };
-    let search_suffixes = capture_search_domains(&iface);
-    let config = config_path
+
+    let config = spec
+        .config_path
         .to_str()
         .ok_or_else(|| TunError::failed("bad_path", "config path is not UTF-8"))?;
-    match crate::dns_policy::patch_tun_intranet_dns(config, &original_dns, &search_suffixes) {
-        Ok(true) => log::info!(
-            "[tun/linux] patched intranet DNS private={:?} suffixes={:?}",
-            crate::dns_policy::private_dns_servers(&original_dns),
-            search_suffixes
-        ),
-        Ok(false) => log::debug!("[tun/linux] intranet DNS patch unchanged"),
-        Err(e) => log::warn!("[tun/linux] intranet DNS patch skipped: {e}"),
-    }
 
-    let api_port = parse_api_port_from_config(config_path).unwrap_or(10809);
-    let gateway = if dns_hijack.is_empty() {
-        "1.1.1.1".to_string()
+    let ready_port = if spec.ready_port > 0 {
+        spec.ready_port
     } else {
-        dns_hijack.to_string()
+        std::fs::read_to_string(spec.config_path)
+            .ok()
+            .and_then(|raw| crate::parse_clash_api_port(&raw))
+            .ok_or_else(|| {
+                TunError::failed("missing_ready_port", "无法确定内核就绪检测端口")
+            })?
     };
 
+    let dns_target = spec
+        .dns_hijack
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("8.8.8.8")
+        .to_string();
+
     log::info!(
-        "[tun/linux] socket start-tun helper={} config={} api={} dns={} iface={}",
-        helper_path().display(),
+        "[tun/linux] socket start-tun kernel={} config={} ready_port={} dns={} iface={}",
+        spec.kernel_id,
         config,
-        api_port,
-        gateway,
+        ready_port,
+        dns_target,
         iface
     );
 
     client::start(protocol::TunRequest::Start {
+        kernel_id: spec.kernel_id.to_string(),
         config: config.to_string(),
         caller_pid: std::process::id(),
-        api_port,
-        dns: gateway,
+        ready_port,
+        dns: dns_target,
         iface,
         original_dns,
     })?;
-    // Helper already flushes as root; repeat from the session so stub caches
-    // that the user bus can see (poisoned Google A/AAAA) are dropped too.
-    match std::process::Command::new("resolvectl")
+
+    if let Ok(status) = std::process::Command::new("resolvectl")
         .arg("flush-caches")
         .status()
     {
-        Ok(status) if status.success() => {
-            log::info!("[tun/linux] flushed systemd-resolved caches");
+        if !status.success() {
+            log::warn!("[tun/linux] resolvectl flush-caches exit={status}");
         }
-        Ok(status) => log::warn!("[tun/linux] resolvectl flush-caches exit={status}"),
-        Err(e) => log::warn!("[tun/linux] resolvectl flush-caches: {e}"),
     }
     Ok(())
 }
@@ -224,18 +207,6 @@ fn run_ip(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn capture_search_domains(iface: &str) -> Vec<String> {
-    let out = std::process::Command::new("resolvectl")
-        .args(["domain", iface])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            crate::dns_policy::parse_search_domains(&String::from_utf8_lossy(&o.stdout))
-        }
-        _ => Vec::new(),
-    }
-}
-
 fn capture_original_dns(iface: &str) -> Result<String, String> {
     if let Ok(out) = std::process::Command::new("nmcli")
         .args(["-t", "-f", "IP4.DNS", "dev", "show", iface])
@@ -279,15 +250,10 @@ fn capture_original_dns(iface: &str) -> Result<String, String> {
             let trimmed = line.trim();
             trimmed.strip_prefix("nameserver").map(|s| s.trim())
         })
-        .filter(|s| !s.is_empty() && *s != "198.18.0.1")
+        .filter(|s| !s.is_empty() && *s != "198.18.0.1" && *s != "172.19.0.1")
         .collect();
     if !nameservers.is_empty() {
         return Ok(nameservers.join(" "));
     }
     Err(format!("could not determine original DNS for {iface}"))
-}
-
-fn parse_api_port_from_config(path: &Path) -> Option<u16> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    crate::config_patch::parse_metrics_or_api_port(&raw)
 }

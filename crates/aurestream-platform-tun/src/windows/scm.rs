@@ -56,10 +56,10 @@ pub fn installed_hash_marker() -> PathBuf {
     program_data_dir().join("binary.sha256")
 }
 
-/// Root-owned `libXray.dll` loaded in-process by the LocalSystem service.
-/// The service never loads a library path supplied through `StartServiceW` arguments.
+/// Root-owned `sing-box.exe` spawned by the LocalSystem service.
+/// The service never runs a binary path supplied through `StartServiceW` arguments.
 pub fn installed_core_path() -> PathBuf {
-    program_data_dir().join("libXray.dll")
+    program_data_dir().join("kernels").join("sing-box.exe")
 }
 
 pub fn installed_core_hash_marker() -> PathBuf {
@@ -492,14 +492,14 @@ pub fn ensure_installed(
     }
     if !bundled_core.exists() {
         return Err(format!(
-            "bundled libXray.dll does not exist: {}",
+            "bundled sing-box.exe does not exist: {}",
             bundled_core.display()
         ));
     }
     let bundled_hash =
         compute_file_sha256(bundled_exe).map_err(|e| format!("compute hash failed: {}", e))?;
     let bundled_core_hash = compute_file_sha256(bundled_core)
-        .map_err(|e| format!("compute libXray hash failed: {}", e))?;
+        .map_err(|e| format!("compute kernel hash failed: {}", e))?;
     let arch_wintun = match std::env::consts::ARCH {
         "aarch64" => "wintun-aarch64-pc-windows-msvc.dll",
         _ => "wintun-x86_64-pc-windows-msvc.dll",
@@ -762,11 +762,11 @@ mod tests {
             installed_hash_marker().file_name().unwrap(),
             std::ffi::OsStr::new("binary.sha256")
         );
-        assert_eq!(installed_core_path().parent().unwrap(), base);
+        assert_eq!(installed_core_path().parent().unwrap(), base.join("kernels"));
         assert_eq!(installed_core_hash_marker().parent().unwrap(), base);
         assert_eq!(
             installed_core_path().file_name().unwrap(),
-            std::ffi::OsStr::new("libXray.dll")
+            std::ffi::OsStr::new("sing-box.exe")
         );
     }
 
